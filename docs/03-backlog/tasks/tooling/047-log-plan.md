@@ -68,6 +68,8 @@ Threads / IPC / OS states: N/A — docs, CI and a test-only renderer.
 | §13 Error path (Codecov unreachable) | G1 deep-equal holds `fail_ci_if_error: false` (refused row `fail_ci_if_error: true`) | a refused or unreachable upload in the F1 dispatched run passes the job (upload step log); a forced unreachable Codecov: QA | pass (structure); the real run: blocked (KF-017) |
 | §13 actionlint | one-off `actionlint .github/workflows/*.yml` + the project lint test | exit 0 | pass |
 | §13 make check | N/A — run quick: the implementer never runs `make check`; lint, types, the changed tests and `make security` run instead (AGENT-RULES _Run level_) | — | N/A — run quick |
+| Scope change KF-018 (stale `crates/it/Cargo.lock`) | `cargo update --manifest-path crates/it/Cargo.toml -p agent -p ocui-core`; then `make security-db` and `make security` (`cargo deny (crates/it)`) | red: `make security-db` exit 2, "cannot update the lock file crates/it/Cargo.lock because --locked was passed" (run 47788315557). green: `git diff origin/dev -- crates/it/Cargo.lock` changes only the `agent` and `ocui-core` versions 0.1.3 → 0.1.4 (plus `serde_json`, KF-017 row); `make security-db` exit 0; `cargo deny (crates/it)` no lock error | pass |
+| Scope change KF-017 (RUSTSEC-2026-0649, RUSTSEC-2026-0650) | `cargo update -p serde_json --precise 1.0.157` in `Cargo.lock` and `crates/it/Cargo.lock` (the only two locks with `serde_json`; `crates/test-support/tests/fixtures/g5-shapes/Cargo.lock` has none); `make security`; `THIRD_PARTY_NOTICES.md` regenerated (`the real notices are current`) | red: `cargo audit` / `cargo deny` report RUSTSEC-2026-0649 on serde_json 1.0.154. green: neither id in the `make security` output, osv-scanner `No issues found`; `make security` exit 0 | partial — both ids cleared; `make security` exit 2 on KF-019 (`pin-project-lite` 0.2.18 yanked), outside the approved scope |
 
 ## Threat & Probe Matrix
 
@@ -203,3 +205,14 @@ Round 1 plan review (`047-log-rev-r1-plan.md`, verdict FAIL): F1–F4 fixed here
 | N1 | AC 7 screenshot row: positive check (harness Profile list equals `demo_profiles()`), plus no drawn text with `/Users/`, `@` or `$USER`. |
 | N2 | Step 7 names the exact dev-dependency change: `egui_kittest` feature `wgpu` only; PNGs encoded with the existing `png` dev-dependency from the raw RGBA bytes. |
 | N3 | Siblings row for workflow-level `env` / `defaults` (refused by TOP_KEYS and the expression rule), with two G1 refused rows. |
+
+## Addendum — scope change (KF-017, KF-018)
+
+Human decision 2026-12-07 15:46, "Fix inside 047" (task doc §2 _Scope change_). Ids as `origin/dev` numbers them.
+
+| item | change |
+| --- | --- |
+| KF-018 | `crates/it/Cargo.lock` regenerated: `agent`, `ocui-core` 0.1.3 → 0.1.4; no other version moves except `serde_json` (KF-017) |
+| KF-017 | `serde_json` 1.0.154 → 1.0.157 (RUSTSEC-2026-0649 and RUSTSEC-2026-0650 both patched `>= 1.0.157`) in both locks; `THIRD_PARTY_NOTICES.md` regenerated (one version cell) |
+| known-failures | KF-017, KF-018 rows: tracking task `047 (closed)`; KF-019 (`pin-project-lite` 0.2.18 yanked, same on `origin/dev`) added, tracking `needed` |
+| Gate | unchanged: the F1 dispatched `check.yml` run, `app` and `coverage` green, Codecov upload step at most a warning |
