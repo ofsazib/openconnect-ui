@@ -32,6 +32,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-08 01:28 | 2    | task-implementer (Opus, build, resumed) | blocked (xpc_e2e race outside scope) | 59m | 047-log-imp-r1e.md | f6836c4f | coverage merge: Conn::drop waits for probe exit + `--failure-mode all` with coverage-merge-check.mjs (≤1 partial profile); screenshots unchanged after 045.02; run 47893025850: app green, coverage 2402/2403, `helper::xpc_e2e commands_over_xpc` failed (xpc_e2e.rs:482 reads Helper stderr before `envelope_refused` is written) |
 | 2026-12-08 01:28 | 3    | orchestrator | status Blocked |  |  |  | escalated: xpc_e2e race outside scope |
 | 2026-12-08 01:37 | 2    | orchestrator | status In Progress | | | | human: "Fix inside 047" — xpc_e2e race added to scope |
+| 2026-12-08 01:38 | 2    | orchestrator | merged origin/dev b389adb2 (045.03; merge-recheck --pre-review: merge-dev) | | | 0508da70 | known-failures.md: dev re-filed KF-020/KF-021 (fixed by 047, kept deleted) and added KF-022 (bundle_check on a macOS 27 host; kept); clippy agent+helper and render/screenshot tests green |
 
 ## Decisions
 
@@ -56,6 +57,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-08 00:28 — task doc §8: implementer's KF-021 Known-limits text added as given.
 - 2026-12-08 01:28 — verified run 47893025850 (headSha fa508701 = pushed HEAD): app success; coverage failed only on `helper::xpc_e2e commands_over_xpc` (2402/2403). 047 doesn't touch xpc_e2e.rs or crates/helper/src; its only common/ change is `Conn::drop`, which xpc_e2e doesn't use (it uses common::xpc::job). Pre-existing race exposed by the slower instrumented build → outside scope, escalate.
 - 2026-12-08 01:37 — scope change 4 (human answer, "Fix inside 047"): the xpc_e2e commands_over_xpc race added to task doc §2; the test waits for the log line, the assertion is unchanged.
+- 2026-12-08 01:38 — process slip: the implementer was resumed one step before the --pre-review merge-dev merge; told it to pull 0508da70 before any commit. No work lost.
 
 ## Related logs
 
