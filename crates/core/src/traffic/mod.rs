@@ -15,6 +15,10 @@
 //! [`format_bytes`]: decimal units (1 KB = 1000 B): `B` as a whole number below 1000, else `KB`,
 //! `MB` or `GB` with one decimal rounded half up; a value that rounds to 1000.0 of a unit moves to
 //! the next one; `GB` is the last unit.
+//!
+//! [`format_bytes_binary`] (the popover card, task 045.02): base 1024: `B` as a whole number
+//! below 1024, else `KB`, `MB`, `GB` or `TB` with one decimal rounded half up; a value that
+//! rounds to 1024.0 of a unit moves to the next one; `TB` is the last unit.
 
 #[cfg(test)]
 mod tests;
@@ -195,6 +199,51 @@ pub fn format_bytes(n: u64) -> String {
         }
     }
     text
+}
+
+/// `n` bytes as text in base 1024 (module docs; task 045.02).
+#[must_use]
+pub fn format_bytes_binary(n: u64) -> String {
+    if n < 1024 {
+        return format!("{n} B");
+    }
+    let n = u128::from(n);
+    let units: [(u128, &str); 4] = [
+        (1 << 10, "KB"),
+        (1 << 20, "MB"),
+        (1 << 30, "GB"),
+        (1 << 40, "TB"),
+    ];
+    let mut text = String::new();
+    for (i, (base, unit)) in units.iter().enumerate() {
+        let tenths = (n * 10 + base / 2) / base;
+        if tenths < 10_240 || i == units.len() - 1 {
+            text = format!("{}.{} {unit}", tenths / 10, tenths % 10);
+            break;
+        }
+    }
+    text
+}
+
+/// The popover card's traffic line (task 045.02): `↑ <sent>  ↓ <received>`, in
+/// [`format_bytes_binary`] units.
+#[must_use]
+pub fn card_traffic_text(t: Totals) -> String {
+    format!(
+        "↑ {}  ↓ {}",
+        format_bytes_binary(t.bytes_out),
+        format_bytes_binary(t.bytes_in)
+    )
+}
+
+/// The card traffic line's AccessKit label (task 045.02): `Sent <sent>, received <received>`.
+#[must_use]
+pub fn card_traffic_label(t: Totals) -> String {
+    format!(
+        "Sent {}, received {}",
+        format_bytes_binary(t.bytes_out),
+        format_bytes_binary(t.bytes_in)
+    )
 }
 
 /// What the menu's counter line shows (closed list).
