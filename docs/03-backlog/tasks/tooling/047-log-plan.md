@@ -108,6 +108,7 @@ N/A — no app outbound call. CI's upload is the last step of its job and its fa
 5. Screenshots are rendered by egui through wgpu, not captured from the screen: no window shadow or menu-bar context; re-rendered only by hand (`OCUI_WRITE_SCREENSHOTS=1 cargo nextest run -p agent --all-features --run-ignored only -E 'test(write_readme_screenshots)'`), so a later UI change leaves them stale until rerun. Written in CONTRIBUTING.
 6. lychee and actionlint run once, not in `make check` (R3).
 7. Repo settings (private vulnerability reporting, Codecov app, description, topics, social preview) are human follow-ups (§3, §11); until private reporting is on, the advisories link in SECURITY, CoC and `config.yml` shows GitHub's "not enabled" page.
+8. Tokenless uploads from dev, main and same-repo branches are accepted only when the Codecov org setting Global Upload Token is "Not required" (human, §11); otherwise only fork-PR uploads land and the coverage badge shows unknown. G1 keeps the job tokenless on purpose.
 
 ## Doc fixes
 

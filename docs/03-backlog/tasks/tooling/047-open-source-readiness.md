@@ -30,24 +30,29 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
 - `LICENSE` — MIT, `Copyright (c) 2026 Omar Faruk Sazib`; `license = "MIT"` in every crate's
   `Cargo.toml` (workspace `package.license`).
 - `THIRD_PARTY_NOTICES.md` — openconnect (LGPL-2.1) and its bundled libraries (GnuTLS, etc.) as
-  shipped in the .app, with source links; generated Rust dependency licenses via `cargo about` or
-  a listed manual table (implementer's choice), checked by `cargo deny check licenses` already in
+  shipped in the .app, with source links; Rust dependency licences rendered by
+  scripts/third-party-notices.mjs from cargo metadata (--check fails when stale), checked by `cargo deny check licenses` already in
   `make security` if present.
-- `README.md` rewrite, sections in order: title + one-line pitch; badges; screenshot(s) of the
-  popover and Settings (dark/light) under `docs/assets/`; Features; Install (Homebrew, first
+- `README.md` rewrite, sections in order: title + one-line pitch; badges; screenshots of the
+  popover and Settings (dark/light) under `docs/assets/`, rendered from the real view code by the
+  ignored test crates/agent/src/ui/screenshots.rs (egui_kittest wgpu, dev-dependency only; R2); Features; Install (Homebrew, first
   launch, Gatekeeper note per ADR 0013); Usage (menu bar, Profiles, `ocui` CLI); Uninstall;
   Build from source (host tools, `make check`, `make bundle`); Architecture (short, link to
   `docs/01-technical-specs/`); Security model (Helper, Keychain, stdin-only secrets — summary of
   AGENTS invariants); Contributing; License. Existing operational detail (Open at login, Helper
   install, troubleshooting) moved to `docs/user-guide.md` and linked, not lost.
 - Badges (shields.io, top of README): CI (`check.yml` status), latest release version, total
-  downloads (GitHub release assets), Homebrew cask version (tap), license MIT, platform
+  downloads (GitHub release assets), Homebrew (tap): the latest GitHub release version, labelled "homebrew tap", linking to
+  ofsazib/homebrew-tap (shields.io has no third-party-tap cask badge; R4), license MIT, platform
   `macOS 13+`, Rust MSRV from `rust-toolchain.toml`/`rust-version`, coverage (Codecov), and
   "PRs welcome".
 - Coverage: a `coverage` job in `.github/workflows/check.yml` (macOS runner) running
   `cargo llvm-cov --workspace --lcov` on the unit tests (no Helper/root e2e) and uploading with
   `codecov/codecov-action` pinned by commit SHA; `codecov.yml` with `informational: true` (never
   fails the build).
+  The job sits in check.yml, whose triggers this task turns on (pull_request, push to dev/main;
+  workflow_dispatch kept; R1). scripts/release/workflow-lint.mjs allows exactly this job (guard G1,
+  R5); scripts/app-test.sh gains --lcov <path>; codecov.yml added.
 - `CODE_OF_CONDUCT.md` — Contributor Covenant 2.1, contact = a project email/GitHub private
   reporting (no personal email in the file unless the owner supplies one on acceptance).
 - `CONTRIBUTING.md` — dev setup, branch flow (`task/*` → `dev` → `main`), Conventional Commits,
@@ -69,7 +74,7 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
 
 - Design reference: none (docs).
 - UI description: N/A — no window or menu change.
-- Platform code / Threads / Processes and IPC / OS states / Accessibility: N/A — docs and CI only.
+- Platform code / Threads / Processes and IPC / OS states / Accessibility: N/A — docs, CI and a test-only screenshot renderer (#[cfg(test)], R2).
 - Stored data: none. Screenshots contain no real server host or username (use a demo Profile
   `Example VPN`, `vpn.example.com`).
 
@@ -83,8 +88,8 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
   crate.
 - README contains every section listed in Scope in that order, every badge listed, and each badge
   URL points to this repo (`ofsazib/openconnect-ui`) or its tap.
-- Every README relative link and image path resolves to a file in the repo (checked by a link
-  check run in the PR, e.g. `lychee --offline`).
+- Every README relative link and image path resolves to a file in the repo (checked by
+  scripts/tests/readme.test.mjs, plus a one-off lychee --offline run logged in the PR; R3).
 - `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES.md`, issue
   templates and PR template exist; GitHub's Community Standards checklist would be complete once
   repo settings are applied.
@@ -100,6 +105,13 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
 - Downloads badge counts only release assets (Homebrew installs fetch them, so counted).
 - Known limits: coverage excludes privileged Helper e2e and AppKit paths; badge % is a lower
   bound — say so in CONTRIBUTING.
+- Known limits (plan): G1 checks the coverage job's YAML, not the code of codecov/codecov-action
+  at the pinned commit; the Homebrew badge equals the tap's cask only when that release's tap job
+  succeeded; THIRD_PARTY_NOTICES.md lists bundled components, not per-release versions (those are
+  in the app's Contents/Resources/THIRD-PARTY.md); screenshots are rendered, not captured, and go
+  stale until rerun by hand; lychee and actionlint run once, not in make check; until private
+  vulnerability reporting is on, the advisories link shows GitHub's "not enabled" page; tokenless
+  Codecov uploads from dev/main and same-repo branches need Global Upload Token = Not required.
 
 ## 8b. Hostile shapes
 
@@ -112,8 +124,8 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
 
 ## 9b. Interactions with merged work
 
-- `.github/workflows/check.yml` and `release.yml` (034.x): add a job, don't change existing
-  steps; the release dry-run and workflow lint (`actionlint`) must still pass.
+- `.github/workflows/check.yml` and `release.yml` (034.x): add a job and turn on the
+  pull_request / push triggers (R1); don't change existing steps; the release dry-run and workflow lint (`actionlint`) must still pass.
 - `make security` (cargo-deny/audit) — license policy must allow the deps in use.
 - Tests in `crates/agent/tests/release_check.rs` / `build_config.rs` that read README or
   workflow files — run them; update expectations only where the test checks moved text.
@@ -128,6 +140,8 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
 - View README on GitHub: badges render, images load, links work.
 - Human follow-ups: enable private vulnerability reporting; add Codecov app; set repo
   description, topics (`openconnect`, `vpn`, `macos`, `rust`, `menu-bar`), social preview.
+- Codecov → Settings → Global Upload Token: set token authentication for public repositories to
+  "Not required" (else only fork-PR uploads are accepted and the coverage badge stays unknown).
 
 ## 12. Story Points / Estimate
 
