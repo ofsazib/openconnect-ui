@@ -1,0 +1,32 @@
+# Bundled Homebrew formulae, locked (task 034.05, ADR 0019). Written by
+# `node scripts/release/brew-lock.mjs --update`; do not edit by hand. Bump: docs/release.md.
+# Columns: formula, version (no revision), arch, source (bottle:<tag> or source), sha256.
+core	520c499942ab12449b06073ae7926e83c7dc4c91
+ca-certificates	2026-12-03	arm64	bottle:all	e1aab6afe1de59785c1f8ae904b26146abab439ff21954bc3bca35002c5b2eac
+ca-certificates	2026-12-03	x86_64	bottle:all	e1aab6afe1de59785c1f8ae904b26146abab439ff21954bc3bca35002c5b2eac
+gettext	1.0	arm64	bottle:arm64_sequoia	98a116d35792ccd730360ffc8c0d8fc5799b2282b96bb7696192c573f064a331
+gettext	1.0	x86_64	source	85d99b79c981a404874c02e0342176cf75c7698e2b51fe41031cf6526d974f1a
+gmp	6.3.0	arm64	bottle:arm64_sequoia	b30bf31c50c294e0981d2a7cb4c149e9c43f50f3cf4f7f552c3dcf9da66b95b5
+gmp	6.3.0	x86_64	source	a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898
+gnutls	3.8.14	arm64	bottle:arm64_sequoia	0f91625c5ac8e6d4542de6eb8b484fa78074dc9b23c01afa7471cd08f2d9791f
+gnutls	3.8.14	x86_64	source	7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a
+json-c	0.19	arm64	bottle:arm64_sequoia	5624048dbb067f1a6d3784081029c3d738edeefd57188ce6724bb93d01aa53aa
+json-c	0.19	x86_64	source	37ad0249902e301bd9052bf712e511fcc6acff4ecaad4b5900aad9ce564e26de
+libidn2	2.3.8	arm64	bottle:arm64_sequoia	1eb02bfa40ec00b7ea64d8608fcf2115069d99de5a35eb3e2b3ac444a695ea46
+libidn2	2.3.8	x86_64	bottle:sonoma	ef2c85790a55f54f58fceb849e1ee46f2b06ebe516c83043e68c979e47934e6f
+libtasn1	4.21.0	arm64	bottle:arm64_sequoia	973e0fd7d529808f53fa9ae281020bcbcc750a1dff60e5e5bc37c0da274cca5e
+libtasn1	4.21.0	x86_64	bottle:sonoma	71c5d144fdce79e4cfe7bbd5863da5171a13d892a26475c5ea183e7e3ef21d8f
+libtomcrypt	1.18.2	arm64	bottle:arm64_sequoia	244b29efcfb583713abea15ac3f2e9db78db69e446590a0fde61f7f95e68312f
+libtomcrypt	1.18.2	x86_64	bottle:sonoma	61fe2b3c884b8251113d9ba0ad706d18e9f0e273686b8fafdb98fe9a400be47d
+libtommath	1.3.0	arm64	bottle:arm64_sequoia	180de0f47bf4ce7ec3a513db509d368e148b42e50cf310666bf9c60a78cf778b
+libtommath	1.3.0	x86_64	bottle:sonoma	cba9f676decfce08aedbc85a2caf32603d93eb186e93b2af1e96fe8bf595b11f
+libunistring	1.5	arm64	bottle:arm64_sequoia	5001abe192babcfaf0f97ad322e2e59958d0d991de3da9f2e941b24924b8a2b8
+libunistring	1.5	x86_64	source	5b0ecd46cbf225375f20ab4056197e66a7ac590e2684c069af407ae3383c9d81
+nettle	4.0	arm64	bottle:arm64_sequoia	01050aa13ce3825fc1b81f1a3c5994a165301b9d5223a9fb9015d122bde5ca3e
+nettle	4.0	x86_64	bottle:sonoma	2830a19a06e2995fc7a19ecd7c14d3bc87e9362fb9c52d2489582246f256662d
+openconnect	9.21	arm64	bottle:arm64_sequoia	e435e4d4b91995be58f866b8012adda7dcb7cfbdff02fa7abcbf017f0b389fc3
+openconnect	9.21	x86_64	bottle:sonoma	002d07d8c2aa42c02b8e9fa269b74fbccf0f1c0e1389da06f52e61c8309f4d45
+p11-kit	0.26.6	arm64	bottle:arm64_sequoia	5d529f086a87a2d2e6dc22b48e43502943cbd900bc2e3350a32b1337078eabb2
+p11-kit	0.26.6	x86_64	source	5fda95dc89964af32dbd8e01b139c166717cf96c4fee3d601bcd60bdb23d23c6
+stoken	0.93	arm64	bottle:arm64_sequoia	6dd71ade20837819b4d7278cff667d12707a25506af24d3c0fd63f146f21be52
+stoken	0.93	x86_64	bottle:sonoma	e42c126e6b6c3e2f721d1d0dad2066a07b60f5e9e9ddee3ef57576ad4c9499e3

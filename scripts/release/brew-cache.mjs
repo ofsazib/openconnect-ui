@@ -1,27 +1,30 @@
 #!/usr/bin/env node
-// The release build's Homebrew keg cache (task 034.04, §8b Guard B). Zero dependencies; Node >= 20.
-// release.yml's build job runs, in order: `key` → actions/cache/restore (exact key, path
-// .ocui-brew-cache) → `restore` → brew-current.mjs --no-update → … every build guard … → `stage` →
+// The release build's Homebrew keg cache (task 034.04, §8b Guard B; keyed by the lock, task 034.05).
+// Zero dependencies; Node >= 20. release.yml's build job runs, in order: brew-install.mjs tap →
+// `key` → actions/cache/restore (exact key, path .ocui-brew-cache) → `restore` → brew-install.mjs
+// install → … every build guard … → `stage` →
 // actions/cache/save. Each subcommand refuses unless CI=true and GITHUB_ACTIONS=true (exit 2): it
-// changes the runner's Homebrew. Every brew call is an argv array run without a shell; brew's
+// changes the runner's Homebrew. Every brew call is an argv array run without a shell, with
+// PINNED_ENV (scripts/lib/brew-lock.mjs: no auto-update, formulae from the pinned tap); brew's
 // answers are parsed as JSON; formula names must match FORMULA_NAME and versions VERSION_PART.
 //
-// usage: node scripts/release/brew-cache.mjs key <formula>
+// usage: node scripts/release/brew-cache.mjs key
 //   Checks, before any brew call: RELEASE_ARCH is arm64 or x86_64 and this host's arch; ImageOS
 //   matches ^[a-z0-9]+$ and ImageVersion ^[0-9][0-9.]*$ (the runner image); GITHUB_REF is set;
-//   RUNNER_TEMP is an absolute existing directory (else exit 2). Then `brew update` (the job's only
-//   one) and, with HOMEBREW_NO_AUTO_UPDATE=1, `brew --cellar` (must be `<brew --prefix>/Cellar`),
-//   `brew --prefix`, the closure brew-current.mjs checks (brew-closure.mjs: `brew deps --formula
-//   <formula>` ∪ `brew deps --formula --installed <formula>` ∪ the bundle walk's formulae; on a fresh
-//   runner openconnect is not installed yet, so the last two are empty), `brew info --json=v2
-//   --formula <closure…>`: each formula's versions.stable, revision (an integer >= 0) and keg_only (a boolean)
-//   give its keg name pkg_version (stable, plus `_<revision>` when the revision is above 0).
+//   RUNNER_TEMP is an absolute existing directory (else exit 2). Then the lock (scripts/lib/
+//   brew-lock.mjs readLock: packaging/brew-lock.txt, a regular file of its grammar, else exit 1) and
+//   its rows of RELEASE_ARCH; no brew update (homebrew/core is pinned by brew-install.mjs tap, task
+//   034.05). With PINNED_ENV: `brew --cellar` (must be `<brew --prefix>/Cellar`), `brew --prefix`,
+//   `brew info --json=v2 --formula <the rows' formulae>`: each formula's versions.stable must equal
+//   its row version (else exit 1: the tap is not pinned to the lock), revision (an integer >= 0)
+//   and keg_only (a boolean) give its keg name pkg_version (stable, plus `_<revision>` when the
+//   revision is above 0).
 //   Writes the plan $RUNNER_TEMP/ocui-brew-plan.json {cellar, prefix, formulae:[{name, pkg_version,
 //   keg_only}]} (temp file, then rename) and prints, for $GITHUB_OUTPUT:
 //     class=<trusted|untrusted>   trusted only for GITHUB_REF refs/heads/main, refs/heads/dev or
 //                                 refs/tags/v<X.Y.Z> (scripts/lib/semver.mjs); any other ref untrusted
-//     key=ocui-brew-<SALT>-<class>-<ImageOS>-<ImageVersion>-<arch>-<sha256 of the sorted lines
-//         `<name>=<pkg_version>`>
+//     key=ocui-brew-<SALT>-<class>-<ImageOS>-<ImageVersion>-<arch>-<sha256 of the bytes of
+//         packaging/brew-lock.txt> (SALT s2; one commit's main run and tag run get the same key)
 // usage: node scripts/release/brew-cache.mjs restore      (env CACHE_HIT)
 //   CACHE_HIT (actions/cache/restore's cache-hit output): `true` → hit; `false` or empty → miss
 //   (prints `brew-cache: miss`, no brew call); any other value → exit 2. On a hit the staging dir
@@ -30,14 +33,16 @@
 //   a symlink) named its plan pkg_version, holding a regular INSTALL_RECEIPT.json; any other entry →
 //   `brew-cache: restored cache holds <entry>: not a planned keg`, exit 1, before anything is
 //   copied. Then each staged keg absent from the Cellar is copied there (ditto); a keg already there
-//   is left as it is. Then `brew info --json=v2 --formula <staged…>`; for each staged formula whose
+//   is left as it is when its INSTALL_RECEIPT.json has the staged receipt's bytes, else (task 034.05:
+//   a runner-image keg of the same version, which brew-install.mjs would reinstall, from source on
+//   Intel; dry run 47641917107) it is removed and the staged keg copied in its place. Then `brew info --json=v2 --formula <staged…>`; for each staged formula whose
 //   linked_keg is not its pkg_version: `brew unlink` (when one is linked), <prefix>/opt/<name> made
 //   a symlink to ../Cellar/<name>/<pkg_version> (temp link, then rename), and `brew link
 //   --overwrite` unless keg-only. Then `brew postinstall <name>` for each keg copied into the Cellar
 //   here (sorted): Homebrew keeps a poured bottle's etc/ and var/ files in the keg's .bottle/ and
 //   copies them to <prefix>/etc and <prefix>/var only at install time, so a copied keg (openconnect's
-//   etc/vpnc/vpnc-script) needs that step again (dry run 47053214661). A link left wrong is caught downstream: brew-current.mjs and make
-//   bundle-openconnect fail the build when the keg in use is not at the snapshot's stable version.
+//   etc/vpnc/vpnc-script) needs that step again (dry run 47053214661). A link left wrong is caught downstream: brew-install.mjs install (Guard 4: the opt link must be the pinned keg) and make
+//   bundle-openconnect (the keg in use must be at the snapshot's version, the lock's) fail the build.
 // usage: node scripts/release/brew-cache.mjs stage        (env CACHE_HIT, OCUI_BREW_SNAPSHOT)
 //   Hit → `brew-cache: hit, nothing staged`. Miss: the 034.03 snapshot
 //   $RUNNER_TEMP/$OCUI_BREW_SNAPSHOT (name ^[a-z0-9][a-z0-9-]*\.json$, else exit 2) must name only
@@ -49,21 +54,21 @@
 // Exit: 0 done; 1 a brew command failed, a brew answer, the plan or the snapshot is malformed, the
 // restored cache holds an unplanned entry, or a copy or link failed (each named); 2 usage or env.
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { arch } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import { format, parseVersion } from '../lib/semver.mjs';
-import { FORMULA_NAME, closure } from './brew-closure.mjs';
+import { FORMULA_NAME } from './brew-closure.mjs';
+import { PINNED_ENV, lockHash, readLock } from '../lib/brew-lock.mjs';
 
 /** Bump to discard every cache this script keyed. */
-const SALT = 's1';
+const SALT = 's2';
 const VERSION_PART = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/;
 const STAGE = '.ocui-brew-cache';
 const PLAN_NAME = 'ocui-brew-plan.json';
 const TRUSTED_BRANCHES = ['refs/heads/main', 'refs/heads/dev'];
 const ARCHS = { arm64: 'arm64', x64: 'x86_64' };
-const USAGE = 'usage: node scripts/release/brew-cache.mjs key <formula> | restore | stage';
+const USAGE = 'usage: node scripts/release/brew-cache.mjs key | restore | stage';
 
 function die(code, why) {
   process.stderr.write(`brew-cache: ${why}\n`);
@@ -86,7 +91,7 @@ function brew(argv, env = {}) {
   if (r.status !== 0) die(1, `brew ${argv[0]} failed`);
   return r.stdout;
 }
-const quiet = { HOMEBREW_NO_AUTO_UPDATE: '1' };
+const quiet = PINNED_ENV;
 
 const isDir = (p) => {
   try {
@@ -152,7 +157,7 @@ function ditto(from, to) {
   if (r.status !== 0) die(1, `cannot copy ${from} to ${to}`);
 }
 
-function key(formula) {
+function key() {
   const releaseArch = process.env.RELEASE_ARCH ?? '';
   if (!['arm64', 'x86_64'].includes(releaseArch)) die(2, `RELEASE_ARCH '${releaseArch}' is not arm64 or x86_64`);
   const host = ARCHS[arch()];
@@ -166,12 +171,18 @@ function key(formula) {
   const rt = runnerTemp();
   rmSync(join(rt, PLAN_NAME), { force: true });
 
-  brew(['update']);
+  let lock;
+  try {
+    lock = readLock();
+  } catch (e) {
+    die(1, e.message);
+  }
+  const rows = lock.rows.filter((r) => r.arch === releaseArch);
   const cellar = brew(['--cellar'], quiet).trim();
   const prefix = brew(['--prefix'], quiet).trim();
   if (!cleanAbs(prefix) || !isDir(prefix)) die(1, 'brew --prefix is not an absolute existing directory');
   if (cellar !== join(prefix, 'Cellar') || basename(cellar) !== 'Cellar' || !isDir(cellar)) die(1, 'brew --cellar is not <brew --prefix>/Cellar');
-  const { names } = closure(formula, (argv) => brew(argv, quiet), (why) => die(1, why));
+  const names = rows.map((r) => r.formula);
   let info;
   try {
     info = JSON.parse(brew(['info', '--json=v2', '--formula', ...names], quiet)).formulae;
@@ -179,19 +190,19 @@ function key(formula) {
     die(1, 'brew info answered malformed JSON');
   }
   if (!Array.isArray(info)) die(1, 'brew info answered malformed JSON');
-  const formulae = names.map((n) => {
+  const formulae = rows.map((row) => {
+    const n = row.formula;
     const f = info.find((x) => x?.name === n);
     const stable = f?.versions?.stable;
     const rev = f?.revision;
     if (!f || !isVersion(stable) || !Number.isInteger(rev) || rev < 0 || typeof f.keg_only !== 'boolean') {
       die(1, `brew info answered malformed JSON for ${n}`);
     }
+    if (stable !== row.version) die(1, `${n}: homebrew/core has ${stable}, the lock ${row.version} (run brew-install.mjs tap first)`);
     return { name: n, pkg_version: rev > 0 ? `${stable}_${rev}` : stable, keg_only: f.keg_only };
   });
-  const lines = formulae.map((f) => `${f.name}=${f.pkg_version}\n`).sort().join('');
-  const hash = createHash('sha256').update(lines).digest('hex');
   const cls = trustClass(ref);
-  const k = `ocui-brew-${SALT}-${cls}-${imageOs}-${imageVersion}-${releaseArch}-${hash}`;
+  const k = `ocui-brew-${SALT}-${cls}-${imageOs}-${imageVersion}-${releaseArch}-${lockHash(lock.text)}`;
   const tmp = join(rt, `.${PLAN_NAME}.${process.pid}.tmp`);
   try {
     writeFileSync(tmp, `${JSON.stringify({ cellar, prefix, formulae })}\n`, { flag: 'wx', mode: 0o644 });
@@ -202,6 +213,14 @@ function key(formula) {
   }
   process.stderr.write(`brew-cache: key ${k} (${formulae.length} formulae)\n`);
   process.stdout.write(`class=${cls}\nkey=${k}\n`);
+}
+
+/** True when both paths are regular files with the same bytes. */
+function sameReceipt(a, b) {
+  const sa = lst(a);
+  const sb = lst(b);
+  if (!sa?.isFile() || !sb?.isFile()) return false;
+  return readFileSync(a).equals(readFileSync(b));
 }
 
 function restore() {
@@ -232,7 +251,14 @@ function restore() {
   const copied = [];
   for (const f of staged) {
     const kegDir = join(plan.cellar, f.name, f.pkg_version);
-    if (lst(kegDir)) continue;
+    if (lst(kegDir)) {
+      if (sameReceipt(join(kegDir, 'INSTALL_RECEIPT.json'), join(STAGE, f.name, f.pkg_version, 'INSTALL_RECEIPT.json'))) continue;
+      try {
+        rmSync(kegDir, { recursive: true, force: true });
+      } catch {
+        die(1, `cannot replace ${kegDir}`);
+      }
+    }
     mkdirSync(join(plan.cellar, f.name), { recursive: true });
     ditto(join(STAGE, f.name, f.pkg_version), kegDir);
     copied.push(f.name);
@@ -317,9 +343,9 @@ function stage() {
 
 const args = process.argv.slice(2);
 const cmd = args[0];
-const ok = (cmd === 'key' && args.length === 2 && FORMULA_NAME.test(args[1])) || ((cmd === 'restore' || cmd === 'stage') && args.length === 1);
+const ok = (cmd === 'key' || cmd === 'restore' || cmd === 'stage') && args.length === 1;
 if (!ok) usage();
 if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true') die(2, 'runs only in GitHub Actions (CI=true, GITHUB_ACTIONS=true)');
-if (cmd === 'key') key(args[1]);
+if (cmd === 'key') key();
 else if (cmd === 'restore') restore();
 else stage();

@@ -43,7 +43,7 @@
 //! the log folder go through [`Desktop`] (`AppKit` in the app, a fake in tests).
 //!
 //! It also owns the Settings window's state (task 011): `Settings…` creates it (or asks the tray
-//! to focus the open window), its jobs go to the `settings-worker` thread, and each job's result
+//! to focus the open window and sends it `SettingsMsg::Shown`, task 021.01), its jobs go to the `settings-worker` thread, and each job's result
 //! refreshes the menu's Profiles before it reaches the window. Quit drops the state without a
 //! prompt. The import sheet's file picker (task 033, `SettingsEffect::ChooseFile`) runs through
 //! [`Desktop::choose_xml_file`] on the main thread; its answer goes back to the window as
@@ -1080,6 +1080,9 @@ impl Controller {
             }
             UiMsg::HotkeyPressed => self.on_hotkey(now),
             UiMsg::Activate(what) => self.on_activate(what, now),
+            // Task 046: the tray maps a reopen to its target first; one that reaches the
+            // controller (no Dock state) opens the popover, the reopen of task 037.
+            UiMsg::Reopen => self.on_activate(ocui_core::control::ActivateTarget::Menu, now),
             UiMsg::Appearance(a) => {
                 self.on_appearance(a);
                 Vec::new()
@@ -1747,6 +1750,14 @@ impl Controller {
         self.theme.current()
     }
 
+    /// Whether the Dock icon shows while an Agent window is open (task 046): the stored
+    /// `show_in_dock` of the last app-settings snapshot (on before the first, and while
+    /// `settings.toml` is unreadable).
+    #[must_use]
+    pub const fn show_in_dock(&self) -> bool {
+        self.app.settings.show_in_dock()
+    }
+
     /// What the tray should do with the window since the last call.
     pub const fn take_window_wish(&mut self) -> WindowWish {
         std::mem::replace(&mut self.window_wish, WindowWish::None)
@@ -1775,6 +1786,9 @@ impl Controller {
             let status = self.hotkey_status;
             self.settings_update(SettingsMsg::Hotkey(HotkeyMsg::Status(status)));
             self.run_settings(effects);
+        } else {
+            // Task 021.01: the open window shown again re-reads the login item's status.
+            self.settings_update(SettingsMsg::Shown);
         }
         if self.settings.is_some() {
             self.window_wish = WindowWish::Show;
@@ -1801,6 +1815,8 @@ impl Controller {
                     self.settings = None;
                     self.window_wish = WindowWish::Close;
                 }
+                // Task 046: after a save or a duplicate, the open window comes forward.
+                SettingsEffect::FocusWindow => self.window_wish = WindowWish::Show,
                 SettingsEffect::ChooseFile => {
                     let chosen = self.desktop.choose_xml_file();
                     self.settings_update(SettingsMsg::Import(ImportMsg::FileChosen(chosen)));

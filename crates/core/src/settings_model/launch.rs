@@ -74,6 +74,13 @@ pub enum AppJob {
         /// The shortcut; `None` removes it.
         shortcut: Option<crate::hotkey::Shortcut>,
     },
+    /// Turn Show in Dock on or off (task 046).
+    SetShowInDock {
+        /// The job's id.
+        seq: AppSeq,
+        /// The new value.
+        on: bool,
+    },
 }
 
 impl AppJob {
@@ -86,7 +93,8 @@ impl AppJob {
             | Self::AddTrusted { seq, .. }
             | Self::RemoveTrusted { seq, .. }
             | Self::SetDisconnectOnTrusted { seq, .. }
-            | Self::SetHotkey { seq, .. } => *seq,
+            | Self::SetHotkey { seq, .. }
+            | Self::SetShowInDock { seq, .. } => *seq,
         }
     }
 }

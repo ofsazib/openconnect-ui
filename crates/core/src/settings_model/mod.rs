@@ -8,17 +8,17 @@
 //!
 //! | state | messages that pass | every other message |
 //! | --- | --- | --- |
-//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
-//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `App(_)`, `Tab(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
-//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
-//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
-//! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)`, `App(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
+//! | busy | `Worker`, `Active`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Shown`, `SetConnectOnLaunch(_)`, `SetShowInDock(_)`, `App(_)`, `Tab(_)`, `Search(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
+//! | read-only | `Select`, `CloseRequested`, `Answer(Cancel)`, `Answer(Discard)`, `Worker`, `Active`, `SetOpenAtLogin(_)`, `OpenLoginItems`, `LoginItemDone(_)`, `Shown`, `Import(Cancel)`, `SetConnectOnLaunch(_)`, `SetShowInDock(_)`, `App(_)`, `Tab(_)`, `Search(_)`, `History(_)`, `Trusted(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(_)` | ignored |
+//! | a prompt is open | `Answer(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `Shown`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
+//! | the import sheet is open | `Import(_)`, `Worker`, `Active`, `LoginItemDone(_)`, `Shown`, `App(_)`, `History(Done(_))`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
+//! | the History confirm is open (task 027) | `History(ConfirmClear)`, `History(CancelClear)`, `History(Done(_))`, `Worker`, `Active`, `LoginItemDone(_)`, `Shown`, `App(_)`, `Location(_)`, `CurrentSsid(_)`, `Hotkey(Status(_))` | ignored |
 //!
 //! When more than one state holds, a message must pass every one of them (the intersection).
 //!
 //! The `Toggle VPN shortcut` recorder (task 024) is a [`HotkeySection`] (module `hotkey`): a
 //! message that passes the filters ends a running recording first, except the recorder's own
-//! `Key`, `Tried` and `Status` messages and `Worker`, `Active`, `App`, `LoginItemDone`,
+//! `Key`, `Tried` and `Status` messages and `Worker`, `Active`, `App`, `LoginItemDone`, `Shown`,
 //! `Location`, `CurrentSsid` and `History(Done)` (`ends_recording`, an exhaustive match). The
 //! recorder asks for a probe with [`SettingsEffect::TryHotkey`] and saves with
 //! `AppJob::SetHotkey`.
@@ -39,15 +39,25 @@
 //! The History tab (task 027) is a [`HistoryTab`] (module `history`): `Tab(_)` and `History(_)`
 //! messages; its requests carry its own `WindowEpoch`.
 //!
-//! The General section (Open at login, task 021) is a [`LoginItemModel`]: it sends a login-item
-//! call only for a known, toggleable status with nothing in flight, keeps at most one queued
-//! intent, and applies only results that carry its own `WindowEpoch` and in-flight job.
+//! The General section (Open at login, task 021) is a [`LoginItemModel`]: it sends a register or
+//! unregister call only for the (status, app location) pairs its module docs list, with nothing in
+//! flight, keeps at most one queued intent, and applies only results that carry its own
+//! `WindowEpoch` and in-flight job. `Shown` and `Tab(General)` re-read the status when nothing is
+//! in flight (task 021.01).
 //!
 //! The Default Profile controls (task 022) are a [`DefaultSection`]: `MakeDefault` and
 //! `SetConnectOnLaunch` become [`SettingsEffect::App`] jobs only while `settings.toml` is
 //! writable and no app job is in flight; `App` carries the worker's [`AppSnapshot`].
 //! `MakeDefault` also needs the editor to be editable with a saved Profile selected that is not
 //! already the Default Profile.
+//!
+//! The `Show in Dock while a window is open` toggle (task 046) is a [`DockSection`]:
+//! `SetShowInDock` becomes an [`SettingsEffect::App`] job only while `settings.toml` is writable,
+//! no job of its own is in flight and the value differs; it passes the filters like
+//! `SetConnectOnLaunch`. After a `Saved` or `Duplicated` result whose effects don't close the
+//! window, the window shows the Profiles tab, reveals the saved Profile in the list
+//! ([`SettingsView::reveal`]) while it is still selected, and asks for
+//! [`SettingsEffect::FocusWindow`] first.
 //!
 //! The Trusted networks section (task 023) is a [`TrustedSection`]: `Add`, `AddCurrent`,
 //! `Remove` and `SetDisconnect` become [`SettingsEffect::App`] jobs only while `settings.toml` is
@@ -58,12 +68,14 @@
 //! filters (they touch no Profile); only `Location(_)` and `CurrentSsid(_)` pass while a prompt or
 //! the import sheet is open.
 
+pub mod dock;
 pub mod form;
 pub mod general;
 pub mod history;
 pub mod hotkey;
 pub mod import;
 pub mod launch;
+pub mod live;
 pub mod password_buffer;
 pub mod text;
 pub mod trusted;
@@ -73,6 +85,8 @@ mod default_tests;
 #[cfg(test)]
 mod dns_tests;
 #[cfg(test)]
+mod dock_tests;
+#[cfg(test)]
 mod history_tests;
 #[cfg(test)]
 mod hotkey_tests;
@@ -80,6 +94,8 @@ mod hotkey_tests;
 mod import_tests;
 #[cfg(test)]
 mod kill_switch_tests;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod login_tests;
 #[cfg(test)]
@@ -104,6 +120,7 @@ use crate::profile::{
 };
 use crate::totp::TotpSecret;
 
+pub use dock::{DockSection, DockView};
 pub use form::{
     DnsList, FormBuffers, FormEdit, FormField, KeychainPlan, PlanInput, PlanKind, RouteList,
     Secret, Text, ValidForm, keychain_plan, sso_keychain_plan, validate,
@@ -506,10 +523,14 @@ pub enum SettingsMsg {
     OpenLoginItems,
     /// A login-item job's result.
     LoginItemDone(LoginItemResult),
+    /// The open window was shown again (task 021.01): re-read the login item's status.
+    Shown,
     /// `Make Default` for the selected Profile (task 022).
     MakeDefault,
     /// The Connect on launch toggle was set (task 022).
     SetConnectOnLaunch(bool),
+    /// The Show in Dock toggle was set (task 046).
+    SetShowInDock(bool),
     /// The Settings worker reported the app settings (task 022).
     App(Box<AppSnapshot>),
     /// A message of the Trusted networks section (task 023).
@@ -520,6 +541,9 @@ pub enum SettingsMsg {
     CurrentSsid(CurrentSsid),
     /// A tab was selected (task 027).
     Tab(SettingsTab),
+    /// The Profile list's search text (task 045): kept to its first [`SEARCH_MAX`] characters;
+    /// it filters [`SettingsView::rows`] and changes no selection, form or prompt.
+    Search(String),
     /// A message of the History tab (task 027).
     History(HistoryMsg),
     /// A message of the `Toggle VPN shortcut` recorder (task 024).
@@ -533,6 +557,9 @@ pub enum SettingsEffect {
     Run(Box<Job>),
     /// Close the window (drop the state).
     CloseWindow,
+    /// Bring the window to the front and focus it (task 046: after a Profile is saved or
+    /// duplicated).
+    FocusWindow,
     /// Show the import file picker on the main thread; its answer comes back as
     /// `Import(FileChosen(_))`.
     ChooseFile,
@@ -563,6 +590,20 @@ pub enum Selected {
     New,
 }
 
+/// The most characters [`SettingsMsg::Search`] keeps (task 045).
+pub const SEARCH_MAX: usize = 64;
+
+/// Whether `row` matches the search text `query` (task 045): an empty query matches every row;
+/// otherwise the lowercased name or server contains the lowercased query.
+#[must_use]
+pub fn row_matches(row: &Row, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let q = query.to_lowercase();
+    row.name.to_lowercase().contains(&q) || row.server.to_lowercase().contains(&q)
+}
+
 /// One list row.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Row {
@@ -576,6 +617,8 @@ pub struct Row {
     pub selected: bool,
     /// Whether it is the Default Profile (`★`, task 022).
     pub default: bool,
+    /// The saved server, as stored (task 045: the list's second line).
+    pub server: String,
 }
 
 /// An open prompt as drawn.
@@ -714,6 +757,11 @@ pub struct SettingsView {
     pub make_default: bool,
     /// The General section's Connect on launch (task 022).
     pub launch: LaunchView,
+    /// The General section's Show in Dock (task 046).
+    pub dock: DockView,
+    /// The saved Profile the list scrolls into view once per number (task 046: after a save or
+    /// a duplicate); `None` before the first.
+    pub reveal: Option<(ProfileId, u64)>,
     /// The Trusted networks section (task 023).
     pub trusted: TrustedView,
     /// The `Toggle VPN shortcut` recorder (task 024).
@@ -746,6 +794,14 @@ pub struct SettingsView {
     /// The General section's `Command-line tool` row (task 036): the `ln -s` command, or `None`
     /// outside an app bundle (the row then shows [`text::CLI_TOOL_NOTE`] and no `Copy`).
     pub cli_command: Option<String>,
+    /// The Profile list's search text (task 045); [`SettingsView::rows`] holds only the rows
+    /// it matches ([`row_matches`]).
+    pub search: String,
+    /// The number of Profiles, matched or not (task 045).
+    pub total: usize,
+    /// The selected saved Profile's `reconnect_timeout_secs` (task 045: the Reconnect policy
+    /// card); `None` when unset, for a draft or with no selection.
+    pub reconnect_timeout: Option<u16>,
 }
 
 impl SettingsView {
@@ -806,10 +862,13 @@ pub struct SettingsState {
     import: Option<ImportSheet>,
     login: LoginItemModel,
     defaults: DefaultSection,
+    dock: DockSection,
+    reveal: Option<(ProfileId, u64)>,
     trusted: TrustedSection,
     history: HistoryTab,
     hotkey: HotkeySection,
     cli_command: Option<String>,
+    search: String,
 }
 
 impl fmt::Debug for SettingsState {
@@ -860,12 +919,15 @@ const fn busy_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetOpenAtLogin(_)
         | SettingsMsg::OpenLoginItems
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::App(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::History(_)
         | SettingsMsg::Hotkey(_) => true,
         SettingsMsg::OpenImport
@@ -909,12 +971,15 @@ const fn read_only_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::SetOpenAtLogin(_)
         | SettingsMsg::OpenLoginItems
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::App(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::History(_)
         | SettingsMsg::Hotkey(_) => true,
         SettingsMsg::OpenImport
@@ -959,12 +1024,14 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::App(_)
         | SettingsMsg::History(HistoryMsg::Done(_))
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Hotkey(HotkeyMsg::Status(_)) => true,
         SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::Hotkey(
             HotkeyMsg::Record | HotkeyMsg::Key(_) | HotkeyMsg::Tried(..) | HotkeyMsg::Clear,
         )
@@ -974,6 +1041,7 @@ const fn prompt_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::OpenImport
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::Import(_)
         | SettingsMsg::Select(_)
@@ -1011,17 +1079,20 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::App(_)
         | SettingsMsg::History(HistoryMsg::Done(_))
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::Hotkey(HotkeyMsg::Status(_)) => true,
         SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::Hotkey(
             HotkeyMsg::Record | HotkeyMsg::Key(_) | HotkeyMsg::Tried(..) | HotkeyMsg::Clear,
         )
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::History(
             HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
@@ -1058,7 +1129,7 @@ const fn sheet_passes(msg: &SettingsMsg) -> bool {
 
 /// Whether `msg` ends a running recording of the `Toggle VPN shortcut` recorder (task 024):
 /// every message except the recorder's own key, probe and status messages and the messages no
-/// user input makes (`Worker`, `Active`, `App`, `LoginItemDone`, `Location`, `CurrentSsid`,
+/// user input makes (`Worker`, `Active`, `App`, `LoginItemDone`, `Shown`, `Location`, `CurrentSsid`,
 /// `History(Done)`).
 const fn ends_recording(msg: &SettingsMsg) -> bool {
     match msg {
@@ -1067,6 +1138,7 @@ const fn ends_recording(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Active(_)
         | SettingsMsg::App(_)
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
         | SettingsMsg::History(HistoryMsg::Done(_)) => false,
@@ -1075,9 +1147,11 @@ const fn ends_recording(msg: &SettingsMsg) -> bool {
             HistoryMsg::ClearClicked | HistoryMsg::ConfirmClear | HistoryMsg::CancelClear,
         )
         | SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::OpenImport
         | SettingsMsg::Import(_)
         | SettingsMsg::SetOpenAtLogin(_)
@@ -1118,6 +1192,7 @@ const fn confirm_passes(msg: &SettingsMsg) -> bool {
         | SettingsMsg::Worker(_)
         | SettingsMsg::Active(_)
         | SettingsMsg::LoginItemDone(_)
+        | SettingsMsg::Shown
         | SettingsMsg::App(_)
         | SettingsMsg::Location(_)
         | SettingsMsg::CurrentSsid(_)
@@ -1128,8 +1203,10 @@ const fn confirm_passes(msg: &SettingsMsg) -> bool {
         )
         | SettingsMsg::MakeDefault
         | SettingsMsg::SetConnectOnLaunch(_)
+        | SettingsMsg::SetShowInDock(_)
         | SettingsMsg::Trusted(_)
         | SettingsMsg::Tab(_)
+        | SettingsMsg::Search(_)
         | SettingsMsg::OpenImport
         | SettingsMsg::Import(_)
         | SettingsMsg::SetOpenAtLogin(_)
@@ -1185,10 +1262,13 @@ impl SettingsState {
             import: None,
             login,
             defaults: DefaultSection::default(),
+            dock: DockSection::default(),
+            reveal: None,
             trusted: TrustedSection::default(),
             history: HistoryTab::new(),
             hotkey: HotkeySection::default(),
             cli_command: None,
+            search: String::new(),
         };
         state.set_list(profiles);
         (
@@ -1644,9 +1724,11 @@ impl SettingsState {
             SettingsMsg::SetOpenAtLogin(on) => login_effect(self.login.on_set(on)),
             SettingsMsg::OpenLoginItems => login_effect(self.login.on_open_login_items()),
             SettingsMsg::LoginItemDone(r) => login_effect(self.login.on_result(r)),
+            SettingsMsg::Shown => login_effect(self.login.on_show()),
             SettingsMsg::MakeDefault | SettingsMsg::SetConnectOnLaunch(_) | SettingsMsg::App(_) => {
                 self.on_defaults(msg)
             }
+            SettingsMsg::SetShowInDock(on) => app_effect(self.dock.on_set(on)),
             SettingsMsg::OpenImport => {
                 if self.editable() && self.profiles.len() < MAX_PROFILES {
                     self.import = Some(ImportSheet::new());
@@ -1655,7 +1737,8 @@ impl SettingsState {
                 Vec::new()
             }
             SettingsMsg::Import(msg) => self.on_import(msg),
-            m @ (SettingsMsg::Tab(_) | SettingsMsg::History(_)) => self.on_history(m),
+            m @ (SettingsMsg::Tab(_) | SettingsMsg::Search(_)) => self.on_tab_or_search(m),
+            m @ SettingsMsg::History(_) => self.on_history(m),
             m @ (SettingsMsg::Trusted(_)
             | SettingsMsg::Location(_)
             | SettingsMsg::CurrentSsid(_)) => self.on_trusted(m),
@@ -1692,6 +1775,29 @@ impl SettingsState {
         req.map(SettingsEffect::History).into_iter().collect()
     }
 
+    /// `Tab` ([`Self::on_tab`]) or `Search` (task 045: kept to its first [`SEARCH_MAX`]
+    /// characters, no effect); any other message does nothing.
+    fn on_tab_or_search(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
+        match msg {
+            SettingsMsg::Tab(tab) => self.on_tab(tab),
+            SettingsMsg::Search(q) => {
+                self.search = q.chars().take(SEARCH_MAX).collect();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// A tab was selected: the History tab's load (task 027) and, for `General`, the login
+    /// item's re-read (task 021.01).
+    fn on_tab(&mut self, tab: SettingsTab) -> Vec<SettingsEffect> {
+        let mut fx = self.on_history(SettingsMsg::Tab(tab));
+        if tab == SettingsTab::General {
+            fx.extend(login_effect(self.login.on_show()));
+        }
+        fx
+    }
+
     /// The Default Profile messages (task 022); every other message → no effect.
     fn on_defaults(&mut self, msg: SettingsMsg) -> Vec<SettingsEffect> {
         match msg {
@@ -1705,6 +1811,7 @@ impl SettingsState {
             SettingsMsg::App(snapshot) => {
                 self.hotkey.on_snapshot((*snapshot).clone());
                 self.trusted.on_snapshot((*snapshot).clone());
+                self.dock.on_snapshot((*snapshot).clone());
                 self.defaults.on_snapshot(*snapshot);
                 Vec::new()
             }
@@ -2038,7 +2145,10 @@ impl SettingsState {
             } => effects = self.on_saved(id, status, keychain, totp),
             Outcome::SaveRefused(e) => self.on_save_refused(&e),
             Outcome::Pinned { id, pin } => self.on_pinned(id, &pin),
-            Outcome::Duplicated(id) => effects = self.select(id),
+            Outcome::Duplicated(id) => {
+                let fx = self.select(id);
+                effects = self.after_kept(id, fx);
+            }
             Outcome::DuplicateRefused(e) | Outcome::DeleteRefused(e) => {
                 if self.read_only.is_none() {
                     self.banner =
@@ -2152,9 +2262,34 @@ impl SettingsState {
         if let Some(banner) = saved_banner(keychain, totp.failed) {
             self.banner = Some(banner);
         }
-        self.after_save
+        let effects = self
+            .after_save
             .take()
-            .map_or_else(Vec::new, |after| self.then(after))
+            .map_or_else(Vec::new, |after| self.then(after));
+        self.after_kept(id, effects)
+    }
+
+    /// After a Profile `id` was saved or duplicated (task 046), unless `effects` close the
+    /// window: the Profiles tab is shown, `id` is revealed in the list while it is still the
+    /// selection, and `FocusWindow` comes first.
+    fn after_kept(
+        &mut self,
+        id: ProfileId,
+        mut effects: Vec<SettingsEffect>,
+    ) -> Vec<SettingsEffect> {
+        if effects
+            .iter()
+            .any(|e| matches!(e, SettingsEffect::CloseWindow))
+        {
+            return effects;
+        }
+        let _ = self.history.on_tab(SettingsTab::Profiles);
+        if self.selected_id() == Some(id) {
+            let n = self.reveal.map_or(1, |(_, n)| n.wrapping_add(1));
+            self.reveal = Some((id, n));
+        }
+        effects.insert(0, SettingsEffect::FocusWindow);
+        effects
     }
 
     fn on_save_refused(&mut self, e: &StoreError) {
@@ -2182,7 +2317,9 @@ impl SettingsState {
                 active: self.active == Some(p.id()),
                 selected: existing == Some(p.id()),
                 default: default == Some(p.id()),
+                server: p.fields().server_url().as_str().to_owned(),
             })
+            .filter(|r| row_matches(r, &self.search))
             .collect()
     }
 
@@ -2311,6 +2448,8 @@ impl SettingsState {
             general: self.login.view(),
             make_default: editable && self.defaults.can_make_default(existing, &self.profiles),
             launch: self.defaults.view(&self.profiles),
+            dock: self.dock.view(),
+            reveal: self.reveal,
             trusted: self.trusted.view(),
             hotkey: self.hotkey.view(),
             routing_mode: self.form.fields.routing_mode,
@@ -2325,6 +2464,12 @@ impl SettingsState {
             allow_lan_enabled: self.fields_enabled() && self.form.fields.kill_switch,
             history: self.history.view(&self.profiles),
             cli_command: self.cli_command.clone(),
+            search: self.search.clone(),
+            total: self.profiles.len(),
+            reconnect_timeout: existing
+                .and_then(|id| self.profile(id))
+                .and_then(|p| p.fields().options().reconnect_timeout_secs)
+                .map(crate::profile::ReconnectTimeout::secs),
         }
     }
 

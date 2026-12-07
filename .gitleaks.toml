@@ -14,8 +14,53 @@
 [extend]
 useDefault = true
 
-[allowlist]
-description = "build output, fetched databases, the make it fixture user (task 016), the planted test passwords of tasks 030 and 030.01, a bundled library name and gnutls' self-test EC keys (task 031), a planted token shape (task 034.01)"
+# The two lists below were one [allowlist] table until task 034.05 (gitleaks refuses the old table
+# beside [[allowlists]]); unchanged otherwise: a path match skips, a secret match is ignored.
+[[allowlists]]
+description = "build output, fetched databases, the integration-test fixture user (task 016)"
 paths = ['''^target/''', '''^\.security-db/''', '''^tests/it/ocserv/it-user\.env$''']
+
+[[allowlists]]
+description = "the planted test passwords of tasks 030 and 030.01, a bundled library name and gnutls' self-test EC keys (task 031), a planted token shape (task 034.01)"
 regexTarget = "secret"
 regexes = ['''^PLANTED-pw-030$''', '''^PLANTED-REVPW-9[1-7]$''', '''^libtomcrypt\.1\.dylib$''', '''^ghs_ocuiTestTokenValue0{18}$''', '''^-{5}BEGIN EC PRIVATE KEY-{5}(MF8CAQEEGLjezFcb|MGgCAQEEHOKWJFdW|MIGkAgEBBDDevshD)[A-Za-z0-9+/=]+-{5}END EC PRIVATE KEY-{5}$''']
+
+# Task 034.05: the `stoken` rows of packaging/brew-lock.txt. generic-api-key reads the formula name
+# `stoken` as a token keyword and the row's next field (a bottle tag such as `arm64_sequoia`) as its
+# value. The two lists below ignore findings of one rule only, generic-api-key (`targetRules`): a
+# finding of any other gitleaks rule on these lines is reported. This list ignores a generic-api-key
+# finding only when its whole line has the shape of a `stoken` lock row (looser than the lock's grammar: the bottle tag is not tied to the arch and the version may hold `..`)
+# (scripts/lib/brew-lock.mjs: `stoken`, a version starting with a digit, arch, source, a 64-hex
+# sha256; \A and \z anchor the line, `\n?` admits the newline gitleaks git puts before a line of a
+# commit's diff). It names no path: gitleaks 8.30 `dir` skips a whole file when an allow-list's
+# `paths` matches it, even with condition = "AND" (seen in task 034.05), which would hide every
+# other line of the file. Limit: a generic-api-key finding on a line of that exact shape in any file
+# is ignored. Every other line of the lock (a comment, another formula's row, a malformed row, a
+# sixth field) is scanned by every rule: scripts/tests/app-security.test.mjs plants keys there and
+# in the version column and expects a finding.
+[[allowlists]]
+description = "the stoken rows of packaging/brew-lock.txt, generic-api-key only (task 034.05)"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = ['''\A\n?stoken\t[0-9][0-9A-Za-z.+-]{0,63}\t(arm64|x86_64)\t(source|bottle:all|bottle:(arm64_)?(tahoe|sequoia|sonoma|ventura|monterey|big_sur))\t[0-9a-f]{64}\z''']
+
+# Task 034.05: the same `stoken` rows written as template lines in scripts/tests/release-brew-lock.test.mjs
+# (commit 4202a34; `\t` there is the two characters backslash and t), each line matched whole,
+# generic-api-key only; no path, for the reason above.
+[[allowlists]]
+description = "the stoken lock-row template lines of scripts/tests/release-brew-lock.test.mjs, generic-api-key only (task 034.05)"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = ['''\A\n?stoken\\t0\.93\\t(arm64|x86_64)\\t(bottle:(arm64_)?(sequoia|sonoma)|source)\\t\$\{(s\('stoken', '(arm64_)?(sequoia|sonoma)'\)|sha\('e'\))\}\z''']
+
+# Task 034.05 round 2: commit 0f8fa17d added one plan line quoting the arm64 `stoken` lock row with
+# its TAB characters (034.05-log-plan.md, Fix Round 2), which generic-api-key flags; the line was
+# reworded in the next commit. This list ignores generic-api-key findings only, only in that one
+# commit and only on that one line (condition AND: commit and line must both match).
+[[allowlists]]
+description = "one plan line quoting a stoken lock row in commit 0f8fa17d, generic-api-key only (task 034.05 round 2)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+commits = ["0f8fa17d92dbc8d5f7ddb20cd19f0e037c96ca2a"]
+regexTarget = "line"
+regexes = ['''\A\n?Probe for the `stoken`-only formula column: the lock without the 034\.05 lists → one finding, generic-api-key, line `stoken\t0\.93\tarm64\tbottle:arm64_sequoia\t…` \(gitleaks 8\.30\.1\); no other row is flagged\.\z''']

@@ -17,11 +17,14 @@
 //! task 030.01), reached only through [`runtime::link::HelperEndpoint`], and its single-instance
 //! start ([`instance`], task 037) with the reopen Apple event handler (`platform::reopen`, which
 //! allows unsafe — ADR 0016), and the in-app uninstall's post-quit steps ([`uninstall`], task
-//! 029.01).
+//! 029.01), and its Dock presence: the activation policy adapter, the Dock menu, the last-window
+//! answer and the quit Apple event handler (`platform::dock`, which allows unsafe — ADR 0018;
+//! task 046).
 //!
 //! The crate's lint level for `unsafe_code` is `deny` (its own lint table); every module below
 //! forbids it except `platform`, which forbids it in every submodule except `login_item`,
-//! `power`, `ifstats` (ADR 0009), `wifi` (ADR 0010), `reopen` (ADR 0016) and `xpc` (ADR 0012).
+//! `power`, `ifstats` (ADR 0009), `wifi` (ADR 0010), `reopen` (ADR 0016), `dock` (ADR 0018) and
+//! `xpc` (ADR 0012).
 
 #[forbid(unsafe_code)]
 pub mod app_settings;

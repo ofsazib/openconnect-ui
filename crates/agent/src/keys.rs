@@ -9,10 +9,39 @@
 //! `Escape`; a modifier key (closed list: Shift, Control, Alt and Super left and right, `Meta`,
 //! `Hyper`, `CapsLock`, `Fn`, `FnLock`) → `None` (the recorder keeps waiting); every other key
 //! → `Unsupported`.
+//!
+//! [`window_command`] (task 046) maps a key pressed in an Agent window to its window command:
+//! exactly ⌘ with `q` → `Quit`, exactly ⌘ with `w` → `Close` (the character without modifiers,
+//! either case, so the keyboard layout's Q and W); every other key or modifier set → `None`.
 
 use ocui_core::hotkey::{Key, Modifiers, RecordInput};
 use tray_icon::menu::accelerator::{Code, Modifiers as AccelMods};
-use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use winit::keyboard::{Key as LogicalKey, KeyCode, ModifiersState, PhysicalKey};
+
+/// A command a key gives in an Agent window (closed list, task 046).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowCommand {
+    /// Close the window (its close button's message).
+    Close,
+    /// Quit through the popover's Quit path.
+    Quit,
+}
+
+/// The command of the key `key` (without modifiers) pressed with `mods` held (module docs).
+#[must_use]
+pub fn window_command(key: &LogicalKey, mods: ModifiersState) -> Option<WindowCommand> {
+    if mods != ModifiersState::SUPER {
+        return None;
+    }
+    let LogicalKey::Character(c) = key else {
+        return None;
+    };
+    match c.as_str() {
+        "q" | "Q" => Some(WindowCommand::Quit),
+        "w" | "W" => Some(WindowCommand::Close),
+        _ => None,
+    }
+}
 
 /// The `keyboard-types` code of `key`.
 #[must_use]
@@ -247,6 +276,32 @@ pub fn record_input(physical: PhysicalKey, state: ModifiersState) -> Option<Reco
 mod tests {
     use super::*;
     use ocui_core::hotkey::Shortcut;
+
+    /// Task 046 T36 (G2): only ⌘Q and ⌘W are window commands; other modifiers, keys and named
+    /// keys (one defined here) give none.
+    #[test]
+    fn window_command_table() {
+        use winit::keyboard::NamedKey;
+        let ch = |s: &str| LogicalKey::Character(s.into());
+        let cmd = ModifiersState::SUPER;
+        for (key, mods, want) in [
+            (ch("q"), cmd, Some(WindowCommand::Quit)),
+            (ch("Q"), cmd, Some(WindowCommand::Quit)),
+            (ch("w"), cmd, Some(WindowCommand::Close)),
+            (ch("W"), cmd, Some(WindowCommand::Close)),
+            (ch("q"), cmd | ModifiersState::SHIFT, None),
+            (ch("q"), cmd | ModifiersState::ALT, None),
+            (ch("q"), ModifiersState::CONTROL, None),
+            (ch("q"), ModifiersState::empty(), None),
+            (ch("w"), cmd | ModifiersState::CONTROL, None),
+            (ch("e"), cmd, None),
+            (ch("qq"), cmd, None),
+            (LogicalKey::Named(NamedKey::Escape), cmd, None),
+            (LogicalKey::Dead(Some('q')), cmd, None),
+        ] {
+            assert_eq!(window_command(&key, mods), want, "{key:?} {mods:?}");
+        }
+    }
 
     /// T8 (G4): the winit table, the modifier keys and the refusing default.
     #[test]

@@ -170,9 +170,14 @@ pub enum UiMsg {
     UninstallOpen,
     /// The uninstall confirmation window sent this (task 029.01).
     Uninstall(ocui_core::uninstall::ConfirmMsg),
-    /// A second launch's `Activate { what }` (task 037; sent by `control::serve`, the reopen
-    /// handler and, with `--settings`, by `ui::tray::run` at start).
+    /// A second launch's `Activate { what }` (task 037; sent by `control::serve`, the Dock
+    /// menu's `Open` (task 046), the tray for a `Reopen` and, with `--settings`, by
+    /// `ui::tray::run` at start).
     Activate(ocui_core::control::ActivateTarget),
+    /// A `LaunchServices` reopen of the running app (task 046; sent by the reopen handler only):
+    /// the tray turns it into `Activate(Menu)`, or `Activate(Settings)` while the Dock icon
+    /// shows.
+    Reopen,
     /// The Settings window reported this macOS appearance (task 042; `ThemeChanged`).
     Appearance(ocui_core::theme::Appearance),
     /// The Mac goes to sleep or woke (task 043; sent by the system monitors' UI tap only):

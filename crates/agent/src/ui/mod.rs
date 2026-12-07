@@ -1,13 +1,16 @@
 //! The menu-bar UI: the controller over `ocui_core::ui_model`, the template icons, the tray
 //! rendered from them, the popover's egui view (task 043), the Settings window's egui view
 //! (task 011), the password prompt's (task 012), the one-time code dialog's (task 018), the
-//! uninstall confirmation's (task 029.01) and the window theme (task 042).
+//! uninstall confirmation's (task 029.01) and the window theme (task 042; task 045: the
+//! redesign canvas).
 
 pub mod controller;
 pub mod icon;
 pub mod otp_view;
 pub mod popover_view;
 pub mod prompt_view;
+#[cfg(test)]
+pub(crate) mod render_tests;
 pub mod secret_text;
 pub mod settings_view;
 pub mod theme;
