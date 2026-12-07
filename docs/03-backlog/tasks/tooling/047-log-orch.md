@@ -21,6 +21,8 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-07 15:53 | 3    | orchestrator | merged origin/dev 8788105c (045.04) | | | ce42dbfd | known-failures.md conflict: kept the branch's rows (KF-017/018 closed by 047, KF-019 added); clippy + render/screenshot tests green |
 | 2026-12-07 15:53 | 3    | orchestrator | escalated: KF-019 scope | | | | the Step 6b CI gate can't go green without it |
 | 2026-12-07 17:57 | 2    | orchestrator | KF-019 added to scope | | | | human: "Fix inside 047" |
+| 2026-12-07 17:58 | 2    | task-implementer (Opus, build, resumed) | no result (session ended) | | | a0e278ad | its uncommitted KF-019 lock bump (pin-project-lite only, both locks + notices cell) committed as checkpoint by the orchestrator |
+| 2026-12-07 17:58 | 2    | orchestrator | implementer resumed from a0e278ad (previous implementer stopped with the session) | | | | human re-confirmed KF-019 "Fix inside 047"; status already In Progress |
 
 ## Decisions
 
