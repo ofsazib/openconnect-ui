@@ -80,6 +80,7 @@ Threads / IPC / OS states: N/A — docs, CI and a test-only renderer.
 | F1 coverage merge — `app-test.sh --lcov` steps | `scripts/tests/app-test.test.mjs`: call order `llvm-cov clean --workspace` → `llvm-cov nextest --workspace --all-features --locked --no-report` → `llvm-cov report --locked --failure-mode all --ignore-filename-regex … --lcov --output-path <p>`; 6 outcome rows (tests fail → their status, no report; report fails → its status; 1 partial → 0; 2 partial → 1; version mismatch → 1; empty lcov → 1) | red: the old script makes one `llvm-cov nextest … --lcov` call. green: all rows | pass (fa508701, local) |
 | F1 coverage merge — source of partial profiles | `crates/helper/tests/common/mod.rs` `Conn::drop`: closes the probe's stdin, waits up to `PROBE_EXIT` (5 s) for it to exit, then kills | the 8 helper binaries using `Conn` (72 tests) pass, same 11 s run time | pass (fa508701, local) |
 | F1 dispatched run (after the fix) | `gh workflow run check.yml` at the pushed HEAD | both jobs `success`, upload step `success` (at most a warning); a skipped partial profile, if any, is named in the coverage log | blocked — run 47893025850 (headSha fa508701): `app` success; `coverage` test step failed on `helper::xpc_e2e commands_over_xpc` (`xpc_e2e.rs:482`, log read before the Helper wrote `envelope_refused`), so the merge check and the upload were not reached |
+| Scope change xpc_e2e race (run 47893025850) | `crates/helper/tests/xpc_e2e.rs` `commands_over_xpc`: `j.job.wait_stderr("event=\"envelope_refused\" kind=\"oversize\"", WAIT)` (the shared `LaunchdJob::wait_stderr`, 10 s) before the unchanged assertion; sibling `forked_child_is_not_served`: `wait_stderr("event=\"pong\"", WAIT)` before its 500 ms window and the unchanged count == 1 | red: the log read once after the oversize probe ended held no `envelope_refused` (run 47893025850). green: `xpc_e2e` 13/13 locally | pass (local) |
 
 ## Threat & Probe Matrix
 
@@ -256,3 +257,16 @@ Orchestrator ruling 2026-12-08: in scope (the coverage job and `app-test.sh --lc
 | Not chosen | a per-child `LLVM_PROFILE_FILE` (the child would still write a partial file, only elsewhere, and its coverage would be lost too); deleting unreadable files before the merge (same effect as `--failure-mode all`, more code); `--failure-mode all` with no check (any number of bad files and an empty report would pass) |
 | `make check` | unchanged: its `cargo llvm-cov nextest` keeps `--failure-mode any`, so the local gate still fails on any unreadable profile; Fix 1 removes the known source there too |
 | Clean | `--no-report` implies `--no-clean`, so `cargo llvm-cov clean --workspace` runs first (what a plain `cargo llvm-cov nextest` does by default) |
+
+## Addendum — xpc_e2e log race (run 47893025850)
+
+Human decision "Fix inside 047" (task doc §2). The Helper logs a refusal after it drops the connection, so a probe can end before the line is written; a log read once at that moment misses it. Fix: wait for the line with the shared `LaunchdJob::wait_stderr` (bounded by `WAIT`), then assert as before.
+
+| sibling (read the Helper log after a probe ends) | shape | action |
+| --- | --- | --- |
+| `xpc_e2e` `commands_over_xpc` (`envelope_refused` `kind="oversize"`) | positive, read once | wait added |
+| `xpc_e2e` `forked_child_is_not_served` (one `pong`) | positive count after a fixed 500 ms sleep | wait for the first `pong`, then the 500 ms window for a second |
+| `xpc_e2e` `other_uid_allowed_refuses_every_message`, `exec_after_send_is_refused`, the x86_64 requirement test, `team_clause_refuses_identifier_match` | already `wait_stderr` on the refusal line; later checks are negatives or on the same line | none |
+| `xpc_e2e` `events_after_connect` callers, `otp_e2e:128` | negatives only (`assert_log_clean`, `!contains`): a late line can't fail them | none (a late leak would go unseen; noted) |
+| `self_removal_e2e:218,271,284` | read after `wait_code` (the Helper exited, log complete) | none |
+| `agent_e2e:52,91`, `xpc_e2e:73,123,183,425,478` | log only in a failure message | none |
