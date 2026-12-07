@@ -69,6 +69,8 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
     `ocui-core` 0.1.3 → 0.1.4); no other version in that lock changes.
   - KF-017 — bump `serde_json` to a version that clears RUSTSEC-2026-0649, in every lock file that
     has it; `make security` exits 0.
+  - KF-019 (added 2026-12-07 17:57, human decision "Fix inside 047") — bump the yanked `pin-project-lite`
+    0.2.18 to 0.2.19 in `Cargo.lock` and `crates/it/Cargo.lock`; no other lock line changes.
   (ids as `origin/dev` numbers them, filed by 045.01.) Both `known-failures.md` rows are closed with this task's id; acceptance: the dispatched
   `check.yml` run on the task branch is green in `app` and `coverage`.
 

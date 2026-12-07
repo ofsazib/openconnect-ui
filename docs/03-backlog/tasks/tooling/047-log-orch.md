@@ -20,6 +20,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-07 15:53 | 2    | task-implementer (Opus, build, fresh, resume 3c1a699c) | partial (origin/dev moved; KF-019 outside scope) | 4m | 047-log-imp-r1b.md | 5f7b7558 | KF-018 lock regenerated, KF-017 serde_json 1.0.157 (clears 0649 + 0650); make security still red on KF-019 pin-project-lite 0.2.18 yanked (pre-existing on dev) |
 | 2026-12-07 15:53 | 3    | orchestrator | merged origin/dev 8788105c (045.04) | | | ce42dbfd | known-failures.md conflict: kept the branch's rows (KF-017/018 closed by 047, KF-019 added); clippy + render/screenshot tests green |
 | 2026-12-07 15:53 | 3    | orchestrator | escalated: KF-019 scope | | | | the Step 6b CI gate can't go green without it |
+| 2026-12-07 17:57 | 2    | orchestrator | KF-019 added to scope | | | | human: "Fix inside 047" |
 
 ## Decisions
 
@@ -35,6 +36,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-07 15:35 — implementer `blocked` on R1's stop rule: verified `origin/dev:crates/it/Cargo.lock` lists agent/ocui-core 0.1.3 (release bump ee2f81cd missed it) and run 47788315557 failed both jobs on 81e88c70. Outside the task's scope → status Blocked, no review, escalate. Everything else built and green per the implementer's final runs.
 - 2026-12-07 15:46 — scope change (human decision on the 15:35 escalation, "Fix inside 047"): KF-017 (regenerate crates/it/Cargo.lock for the 0.1.4 workspace) and KF-018 (bump serde_json past RUSTSEC-2026-0649) are now in Scope (task doc §2). Status back to In Progress; same round 1 implementer resumed in build mode; the F1 dispatched CI run reruns after the fix.
 - 2026-12-07 15:48 — known-failures ids: `origin/dev` (task 045.01) filed the same two failures with swapped ids — KF-017 = serde_json RUSTSEC-2026-0649, KF-018 = stale crates/it/Cargo.lock. Kept dev's rows and renumbered the task doc scope bullet to match; the human's decision covers both failures regardless of label.
+- 2026-12-07 17:57 — scope change 2 (human answer to the KF-019 escalation, "Fix inside 047"): KF-019 (yanked pin-project-lite 0.2.18 → 0.2.19 in both locks) added to task doc §2. Final work goes to the same implementer: KF-019, screenshots re-render after 045.01/045.04 popover changes, demo-data test, popover text check, make security exit 0, Step 6b CI run.
 
 ## Related logs
 
