@@ -16,6 +16,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-07 15:35 | 3    | orchestrator | status Blocked |  |  |  | escalated to human |
 | 2026-12-07 15:46 | 2    | orchestrator | status In Progress | | | | human: "Fix inside 047" — KF-017 + KF-018 brought into scope |
 | 2026-12-07 15:48 | 2    | orchestrator | merged origin/dev (merge-recheck --pre-review: merge-dev) | | | 5c3a491a | conflicts resolved: render_tests.rs (popover_harness_of + 045.01 set_profiles/set_default; connected_menu() wrapper kept), known-failures.md (dev's KF-017/KF-018 kept, ours dropped: same two failures); clippy + render/screenshot tests green |
+| 2026-12-07 15:49 | 2    | orchestrator | implementer resumed from 3c1a699c (previous implementer gone: transcript not found) | | | | fresh Opus implementer, build continues with the scope change |
 
 ## Decisions
 
