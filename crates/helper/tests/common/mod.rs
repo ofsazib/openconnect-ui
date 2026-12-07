@@ -25,6 +25,9 @@ pub mod xpc;
 /// Upper bound for any single wait in these tests (a safety net, not a timing assumption).
 pub const WAIT: Duration = Duration::from_secs(10);
 
+/// How long a dropped [`Conn`] waits for its probe to exit on stdin EOF before killing it.
+const PROBE_EXIT: Duration = Duration::from_secs(5);
+
 /// Upper bound for a Helper's `ready` line: `ocui_test_support::budget::TEST_WAIT`, since under
 /// `--test-killswitch-dir` the restore (one kill-switch operation of the `Test` config) runs
 /// before `ready` (a safety net, not a timing assumption).
@@ -275,8 +278,15 @@ impl Conn {
 }
 
 impl Drop for Conn {
+    /// Closes the probe's stdin (it then exits by itself) and waits up to [`PROBE_EXIT`] for it
+    /// before a SIGKILL: a kill that lands while the probe writes its coverage profile at exit
+    /// (`cargo llvm-cov` runs) leaves a partial `.profraw` that fails the profile merge (task 047).
     fn drop(&mut self) {
         drop(self.stdin.take());
+        let end = Instant::now() + PROBE_EXIT;
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
