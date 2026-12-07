@@ -16,8 +16,8 @@
 //! connection card ([`LiveCard`]: a dot, `<state> · <Profile>`, the uptime). The section beside
 //! it (closed list):
 //!
-//! - `Profiles`: the banner; the Profile list, 340 points, narrowing to 244 points before the
-//!   detail pane when the window is narrower than 1036 points ([`list_width`]) (`Profiles` and `<n> profiles`, the
+//! - `Profiles`: the banner; the Profile list, 340 points, narrowing to 247 points before the
+//!   detail pane when the window is narrower than 1050 points ([`list_width`]) (`Profiles` and `<n> profiles`, the
 //!   `Search profiles` field ([`SettingsMsg::Search`]), the rows: each a status dot, the name,
 //!   the server in monospace and, for the connected Profile, the state as a badge, truncated to
 //!   the column with the full name and server on hover; the Default Profile's row has a `★`
@@ -123,7 +123,9 @@ pub const ADD_PROFILE_TEXT: &str = "Add Profile";
 pub const ADD_PROFILE_LABEL: &str = "Add Profile";
 /// The Profile form's labels (task 045.03, closed list), each in the form's label column
 /// (`form_row`); the column is as wide as the widest of them but [`text::RECONNECT_TIMEOUT`],
-/// which wraps to two lines when it is wider, within [`FORM_LABEL_MIN`]..=[`FORM_LABEL_MAX`].
+/// which wraps to two lines when it is wider, within [`FORM_LABEL_MIN`]..=[`FORM_LABEL_MAX`],
+/// and narrower (down to [`FORM_LABEL_MIN`], the labels wrapping) where the value column would
+/// be under [`FORM_VALUE_MIN`].
 pub const FORM_LABELS: [&str; 11] = [
     "Name",
     "Server",
@@ -140,18 +142,22 @@ pub const FORM_LABELS: [&str; 11] = [
 /// The narrowest label column of the Profile form, in points (task 045.03).
 pub const FORM_LABEL_MIN: f32 = 110.0;
 /// The widest label column of the Profile form, in points (task 045.03).
-pub const FORM_LABEL_MAX: f32 = 140.0;
+pub const FORM_LABEL_MAX: f32 = 152.0;
 /// The gap between the form's label column and its value column, in points.
 const FORM_GAP: f32 = 4.0;
+/// The narrowest value column of the Profile form, in points (task 045.03, AC3).
+pub const FORM_VALUE_MIN: f32 = 220.0;
 /// The least height of a form row, in points.
 const FORM_ROW_H: f32 = 32.0;
 /// The narrowest the Profile list gets, in points (task 045.03): its `Search profiles` field,
-/// the list less its 2 × 12 point margin, stays 220 points wide.
-pub const LIST_MIN: f32 = 244.0;
+/// the list less its 2 × 12 point margin and its frame (27 points in all), stays 220 points
+/// wide.
+pub const LIST_MIN: f32 = 247.0;
 /// The detail pane's width that [`list_width`] keeps before it narrows the pane, in points
-/// (task 045.03): the pane's 2 × 28 point margin, the group's 2 × 18 point padding, the widest
-/// label column, the gap and a 220 point value column.
-pub const DETAIL_MIN: f32 = 56.0 + 36.0 + FORM_LABEL_MAX + FORM_GAP + 220.0;
+/// (task 045.03): the pane's 2 × 28 point margin, the group's 2 × 18 point padding and 2 × 1
+/// point stroke, the widest label column, the gap and [`FORM_VALUE_MIN`]. Below
+/// `sidebar + LIST_MIN + DETAIL_MIN` (957 points) the label column narrows instead.
+pub const DETAIL_MIN: f32 = 56.0 + 38.0 + FORM_LABEL_MAX + FORM_GAP + FORM_VALUE_MIN;
 /// A Trusted row's height, in points (task 045.03).
 pub const TRUSTED_ROW_H: f32 = 36.0;
 /// The gap between two Trusted rows, in points.
@@ -159,10 +165,10 @@ const TRUSTED_ROW_GAP: f32 = 4.0;
 /// The height of the Trusted rows' scroll area: six rows, then the rows scroll (task 045.03).
 pub const TRUSTED_LIST_MAX_H: f32 = 6.0 * TRUSTED_ROW_H + 5.0 * TRUSTED_ROW_GAP;
 /// The gap between two History columns, in points (task 045.03).
-pub const HISTORY_GAP: f32 = 12.0;
+pub const HISTORY_GAP: f32 = 8.0;
 /// Each History column's share of the table's width, in [`HISTORY_HEADERS`] order; the
 /// Profile column has the largest (task 045.03). The shares add up to 1.
-const HISTORY_SHARES: [f32; 6] = [0.23, 0.22, 0.11, 0.11, 0.11, 0.22];
+const HISTORY_SHARES: [f32; 6] = [0.24, 0.235, 0.115, 0.125, 0.12, 0.165];
 /// A History row's height, in points.
 const HISTORY_ROW_H: f32 = 28.0;
 
@@ -287,8 +293,10 @@ fn text_field(ui: &mut Ui, id: Id, text: Text<'_>, fill: bool) -> Response {
 
 /// The width of the widest [`FORM_LABELS`] entry but [`text::RECONNECT_TIMEOUT`], laid out on
 /// one line in the body face of `ui`'s fonts, clamped to
-/// [`FORM_LABEL_MIN`]..=[`FORM_LABEL_MAX`] (task 045.03).
+/// [`FORM_LABEL_MIN`]..=[`FORM_LABEL_MAX`], then narrowed (not below [`FORM_LABEL_MIN`]) so
+/// that the value column of `ui`'s width is at least [`FORM_VALUE_MIN`] (task 045.03).
 fn form_label_width(ui: &Ui) -> f32 {
+    let room = (ui.available_width() - FORM_GAP - FORM_VALUE_MIN).max(FORM_LABEL_MIN);
     FORM_LABELS
         .iter()
         .filter(|l| **l != text::RECONNECT_TIMEOUT)
@@ -306,6 +314,7 @@ fn form_label_width(ui: &Ui) -> f32 {
         .fold(0.0, f32::max)
         .ceil()
         .clamp(FORM_LABEL_MIN, FORM_LABEL_MAX)
+        .min(room.floor())
 }
 
 /// One row of the Profile form (task 045.03): a label cell [`form_label_width`] wide with
@@ -1190,7 +1199,7 @@ fn footer_buttons(ui: &mut Ui, view: &SettingsView, out: &mut Vec<SettingsMsg>) 
     theme::row_separator(ui);
     ui.add_space(11.0);
     ui.horizontal(|ui| {
-        // Task 045.03: the small face and padding, so the three fit a 244 point list; each
+        // Task 045.03: the small face and padding, so the three fit a 247 point list; each
         // gets its text's width plus an equal share of the room left.
         let gap = 6.0;
         ui.spacing_mut().item_spacing.x = gap;
@@ -6059,17 +6068,18 @@ mod tests {
     fn list_width_table() {
         let top = METRICS.sidebar_width + DETAIL_MIN + LIST_WIDTH;
         let bottom = METRICS.sidebar_width + DETAIL_MIN + LIST_MIN;
-        assert!((top - 1036.0).abs() < f32::EPSILON, "{top}");
+        assert!((top - 1050.0).abs() < f32::EPSILON, "{top}");
+        assert!((bottom - 957.0).abs() < f32::EPSILON, "{bottom}");
         for (w, want) in [
-            (940.0, 244.0),
+            (940.0, 247.0),
             (1120.0, 340.0),
             (top, 340.0),
             (top - 1.0, 339.0),
             (top + 1.0, 340.0),
-            (bottom, 244.0),
-            (bottom + 1.0, 245.0),
-            (bottom - 1.0, 244.0),
-            (800.0, 244.0),
+            (bottom, 247.0),
+            (bottom + 1.0, 248.0),
+            (bottom - 1.0, 247.0),
+            (800.0, 247.0),
             (4000.0, 340.0),
         ] {
             assert!(
@@ -6078,10 +6088,11 @@ mod tests {
                 list_width(w)
             );
         }
-        assert!(
-            (MIN_SIZE[0] - METRICS.sidebar_width - list_width(MIN_SIZE[0]) - DETAIL_MIN).abs()
-                < 0.001
-        );
+        // At `MIN_SIZE` the pane is 17 points under `DETAIL_MIN`: the label column gives them
+        // up and stays at least `FORM_LABEL_MIN` wide.
+        let pane = MIN_SIZE[0] - METRICS.sidebar_width - list_width(MIN_SIZE[0]);
+        assert!((pane - (DETAIL_MIN - 17.0)).abs() < 0.001, "{pane}");
+        assert!(pane - 56.0 - 38.0 - FORM_GAP - FORM_VALUE_MIN >= FORM_LABEL_MIN);
     }
 
     /// Task 045.03 AC6 (pure): the six columns and five gaps span the table, the Profile
@@ -6604,6 +6615,12 @@ mod tests {
                         (cell.right() - sent_right).abs() <= 1.0,
                         "{ctx}: cell {cell:?}"
                     );
+                    // The Start date and the byte counts fit their columns at both widths.
+                    for t in ["1970-01-01 00:00", "12.4 MB", "1.1 MB"] {
+                        let cells: Vec<_> = texts.iter().filter(|x| x.text == t).collect();
+                        assert_eq!(cells.len(), 3, "{ctx}: {t}");
+                        assert!(cells.iter().all(|x| !x.elided), "{ctx}: {t} elided");
+                    }
                 }
             }
         }
