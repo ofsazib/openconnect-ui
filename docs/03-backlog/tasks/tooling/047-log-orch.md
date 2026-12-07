@@ -26,6 +26,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-07 18:38 | 2    | task-implementer (Opus, build, fresh, resume d9c0411d) | blocked | 39m | 047-log-imp-r1c.md | 1704f5df | KF-019 closed, screenshots re-rendered, make security exit 0; F1 run 47815655500 red: app (make check) and coverage (tests) on KF-020 (helper tests hard-code "0.1.0") and KF-021 (runner-only: perf, make -n bundle, signing tests); host-tools now green |
 | 2026-12-07 18:38 | 3    | orchestrator | status Blocked |  |  |  | escalated: KF-020/KF-021 outside scope |
 | 2026-12-07 23:15 | 2    | orchestrator | status In Progress | | | | human: "Fix both inside 047" — KF-020 + KF-021 added to scope |
+| 2026-12-07 23:15 | 2    | orchestrator | implementer resumed from ca42a08e (previous implementer gone: transcript not found) | | | | fresh Opus implementer for KF-020/KF-021 + Step 6b |
 
 ## Decisions
 
