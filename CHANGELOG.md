@@ -11,6 +11,16 @@ section for `X.Y.Z` with the pull requests merged into `dev` since the previous 
 
 The first tagged release adds the first section.
 
+## 0.1.5 — 2026-12-08
+
+- [Bug] bundle_check test depends on the host's /usr/bin/true architectures (task 017.01) (#101)
+- [security_sensitive] [Desktop] Homebrew cask installs the Helper on install and upgrade (task 048) (#100)
+- [Desktop] Open-source readiness: README, badges, license and community files (task 047) (#99)
+- [Desktop] Settings window layout fixes: form alignment, min-width overflow and empty states (task 045.03) (#98)
+- [Desktop] Popover status card: traffic, failure reason and reconnect countdown (task 045.02) (#97)
+- [Desktop] Popover: Profile row wording, disabled Connect hint and list overflow cue (task 045.04) (#96)
+- [Desktop] Popover visual polish: status card subtitle, focus ring, footer and Profile rows (task 045.01) (#95)
+
 ## 0.1.4 — 2026-12-06
 
 - [Desktop] Visual refresh of the Settings window and menu-bar popover (larger type, modern dark-first theme) (task 045) (#92)
