@@ -33,6 +33,8 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-08 01:28 | 3    | orchestrator | status Blocked |  |  |  | escalated: xpc_e2e race outside scope |
 | 2026-12-08 01:37 | 2    | orchestrator | status In Progress | | | | human: "Fix inside 047" — xpc_e2e race added to scope |
 | 2026-12-08 01:38 | 2    | orchestrator | merged origin/dev b389adb2 (045.03; merge-recheck --pre-review: merge-dev) | | | 0508da70 | known-failures.md: dev re-filed KF-020/KF-021 (fixed by 047, kept deleted) and added KF-022 (bundle_check on a macOS 27 host; kept); clippy agent+helper and render/screenshot tests green |
+| 2026-12-08 09:11 | 2    | task-implementer (Opus, build, resumed) | green | 454m (incl. CI waits) | 047-log-imp-r1f.md | d47cf363 | xpc_e2e race + sibling fixed; Settings PNGs re-rendered after 045.03; F1 run 47901890407 green at d56a5ab4 (app + coverage; merge check pass; Codecov tokenless refused → warning, §8 known limit) |
+| 2026-12-08 09:11 | 4    | orchestrator | merge-recheck --pre-review: continue | | | | reviewers spawned |
 
 ## Decisions
 
@@ -58,6 +60,8 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-08 01:28 — verified run 47893025850 (headSha fa508701 = pushed HEAD): app success; coverage failed only on `helper::xpc_e2e commands_over_xpc` (2402/2403). 047 doesn't touch xpc_e2e.rs or crates/helper/src; its only common/ change is `Conn::drop`, which xpc_e2e doesn't use (it uses common::xpc::job). Pre-existing race exposed by the slower instrumented build → outside scope, escalate.
 - 2026-12-08 01:37 — scope change 4 (human answer, "Fix inside 047"): the xpc_e2e commands_over_xpc race added to task doc §2; the test waits for the log line, the assertion is unchanged.
 - 2026-12-08 01:38 — process slip: the implementer was resumed one step before the --pre-review merge-dev merge; told it to pull 0508da70 before any commit. No work lost.
+- 2026-12-08 09:11 — targeted security pass: now spawned (reverses the 14:39 entry) — the build added or changed guards: workflow-lint G1 (only the pinned coverage job), coverage-merge-check.mjs (tolerates ≤1 partial profile), the library-validation probe gate in openconnect_bundle; plus the Codecov outbound upload. Round 1 PASSes only when both reviews PASS.
+- 2026-12-08 09:11 — verified run 47901890407: headSha d56a5ab4, both jobs success, 2425/2425 tests in each; no code change after d56a5ab4 (docs only).
 
 ## Related logs
 
@@ -70,3 +74,4 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - [047-log-imp-r1c.md](047-log-imp-r1c.md)
 - [047-log-imp-r1d.md](047-log-imp-r1d.md)
 - [047-log-imp-r1e.md](047-log-imp-r1e.md)
+- [047-log-imp-r1f.md](047-log-imp-r1f.md)
