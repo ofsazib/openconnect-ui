@@ -50,7 +50,7 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
   `cargo llvm-cov --workspace --lcov` on the unit tests (no Helper/root e2e) and uploading with
   `codecov/codecov-action` pinned by commit SHA; `codecov.yml` with `informational: true` (never
   fails the build).
-  The job sits in check.yml, whose triggers this task turns on (pull_request, push to dev/main;
+  The job sits in check.yml, whose triggers this task turns on (pull_request, push to dev; never main;
   workflow_dispatch kept; R1). scripts/release/workflow-lint.mjs allows exactly this job (guard G1,
   R5); scripts/app-test.sh gains --lcov <path>; codecov.yml added.
 - `CODE_OF_CONDUCT.md` — Contributor Covenant 2.1, contact = a project email/GitHub private
@@ -116,8 +116,10 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
 - `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES.md`, issue
   templates and PR template exist; GitHub's Community Standards checklist would be complete once
   repo settings are applied.
-- CI: the coverage job runs on PRs and pushes to `dev`/`main`, uploads lcov, and its failure does
-  not fail `make check`.
+- CI: the coverage job runs on PRs and pushes to `dev` (never on a push to `main`, and a
+  hand-started run on any ref but `dev` or a `task/` branch skips it, so no check.yml job runs in
+  `main`'s or a tag's cache scope; security F1 ruling (a)), uploads lcov, and its failure does not
+  fail `make check`.
 - No README/doc content removed without a new home (diff check: every removed README section
   appears in `docs/user-guide.md`).
 - No secret, personal email or real VPN host in any added file or screenshot.
@@ -134,7 +136,7 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
   in the app's Contents/Resources/THIRD-PARTY.md); screenshots are rendered, not captured, and go
   stale until rerun by hand; lychee and actionlint run once, not in make check; until private
   vulnerability reporting is on, the advisories link shows GitHub's "not enabled" page; tokenless
-  Codecov uploads from dev/main and same-repo branches need Global Upload Token = Not required.
+  Codecov uploads from dev and same-repo branches need Global Upload Token = Not required.
 - Known limits (scope change KF-021): on GitHub's macOS runners dyld does not enforce library
   validation, so `runtime_signed_copy_needs_library_validation_off` checks only the entitled copy
   there; its refusal half runs where a probe (a cc-built program and dylib) shows enforcement, as
@@ -142,6 +144,13 @@ license, contribution and conduct rules, a security policy, and issue/PR templat
   40 s per run). `make -n bundle` prints the targets of `RELEASE_ARCH` filtered to `arm64` /
   `x86_64`; any other value prints both triples there, while a real `make bundle` refuses it before
   cargo.
+- Known limits (round 2): scripts/release/workflow-lint.mjs parses YAML with Ruby's Psych, which
+  keeps the last of duplicate mapping keys, so a workflow file with a duplicate key is checked as
+  its last value; GitHub rejects such a file and does not run it (not verified on GitHub). G1's
+  trigger and job-if rules (CHECK_ON, CHECK_IF) hold for check.yml only: another workflow file
+  outside release.yml may still run on main with actions/checkout and run steps, whose commands are
+  not checked. A hand-started check.yml run on a ref other than dev or a task/ branch shows both
+  jobs as skipped.
 
 ## 8b. Hostile shapes
 

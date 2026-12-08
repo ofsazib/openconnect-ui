@@ -39,6 +39,8 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-08 09:19 | 4    | task-reviewer (Opus, security) | FAIL | 7m | 047-log-rev-r1-sec.md | 0982c632 | F1 release-cache integrity: check.yml now runs on push to main, where the codecov CLI (`latest`, key from keybase) and unpinned brew/pipx installs run in main's cache scope, which release.yml's tag build restores; workflow-lint.mjs:53 claim false |
 | 2026-12-08 09:19 | 5    | orchestrator | status Changes Requested; F1 fix needs a human ruling | | | | options (a) no push-to-main trigger, (b) release build stops restoring main-scope caches, (c) known limit + narrowed claims |
 | 2026-12-08 09:34 | 2    | orchestrator | status In Progress (round 2, full) | | | | human ruling on F1: no push-to-main trigger |
+| 2026-12-08 11:25 | 2    | task-implementer (Opus, fix, fresh) | green | 111m (incl. CI waits) | 047-log-imp-r2.md | 63b8bc96 | F1 (a): check.yml on PR + push dev + dispatch, every job `if: CHECK_IF`; G1 refuses other triggers/ifs (22 + 16 refused rows); merge check refuses unparsed diagnostics (17 rows); run 47981587774 green on attempt 2 (attempt 1: app failed perf_idle CPU 0.60 % > 0.50 % under suite load) |
+| 2026-12-08 11:25 | 4    | orchestrator | merge-recheck --pre-review: continue | | | | reviewer spawned |
 
 ## Decisions
 
@@ -70,6 +72,8 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-08 09:19 — normal-review notes: N1 (coverage-merge-check ignores unparsable warning lines — also sec N1) and the guard default branch: fold into the F1 fix round (tighten: refuse any unparsed `warning:`/`error:` line naming a profile) — a note on a guard is not accepted silently; N2 (library-validation refusal half probe-gated on runners) accept, already in task doc §8 Known limits; N3 (perf test ~40 s) accept, budget unchanged.
 - 2026-12-08 09:19 — security-review notes: N2 (duplicate YAML keys) accept — GitHub rejects duplicate keys, no runnable bypass; recorded in §8 Known limits in the fix round; N3 (gpu-allocator over-listed in notices) accept — already a stated limit (dev-feature unification); N4 (`needs: coverage` on app not refused) accept — the real-file test covers AC 5.
 - 2026-12-08 09:34 — F1 ruling (human): option (a) — check.yml runs on pull_request and push to dev only (workflow_dispatch kept); AC 5 and the CI badge move to dev; G1 also checks the triggers so the workflow-lint claim stays true. Round 2 size: full (the finding is about a guard). Implementer: fresh Opus — the previous one's context passed 150k (276k tokens). Fix round also tightens coverage-merge-check's default branch (normal N1 / sec N1) and adds sec N2 to §8.
+- 2026-12-08 11:25 — round 2 task doc edits applied as given by the implementer: §2 trigger line, AC 5, §8 Codecov line, §8 Known limits (round 2, incl. sec N2). The CHECK_IF job gate goes beyond the literal ruling (it closes workflow_dispatch on main/tags); accepted as within the ruling's intent, the reviewer checks it.
+- 2026-12-08 11:25 — run 47981587774 attempt 1 app failure (perf_idle_debug_agent_cpu_within_budget, 0.60 % vs 0.50 %) passed on rerun: flagged to the round-2 reviewer as a possible flake from the KF-021b change; not counted as green evidence on its own.
 
 ## Related logs
 
@@ -85,3 +89,4 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - [047-log-imp-r1f.md](047-log-imp-r1f.md)
 - [047-log-rev-r1.md](047-log-rev-r1.md)
 - [047-log-rev-r1-sec.md](047-log-rev-r1-sec.md)
+- [047-log-imp-r2.md](047-log-imp-r2.md)
