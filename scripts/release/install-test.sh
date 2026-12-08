@@ -29,7 +29,7 @@
 #   AC 7  after reinstalling and `brew uninstall --zap --cask openconnect-ui`: the settings
 #         directory, the log directory and the Keychain item are gone
 #   048   fallback (task 048 AC 4, §13 error path): with a file planted at /Library/Logs/<id>,
-#         helper-install.sh refuses before any change (exit 1), so `brew install` still exits 0,
+#         helper-install.sh fails (exit 1) before it writes any Helper file, so `brew install` still exits 0,
 #         prints the fallback line and not the success line, and installs no Helper; the planted
 #         file and the app are then removed
 # Exit: 0 every check passed; 1 a check failed; 2 usage or not in GitHub Actions.
