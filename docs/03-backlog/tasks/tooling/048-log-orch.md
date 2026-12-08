@@ -19,6 +19,8 @@ task: 048 · branch: task/048-homebrew-cask-installs-the-helper-on-install-and-u
 | 2026-12-08 11:42 | 4    | task-reviewer (Opus, normal)            | FAIL                                    | 12m      | 048-log-rev-r1.md       | f2e93dd0 | F4 verified fixed; F5 G1 misses root actions absent from brew JSON (caveats system_command sudo, top-level Ruby, depends_on cask)                                                      |
 | 2026-12-08 11:42 | 4    | task-reviewer (Opus, security)          | FAIL                                    | 6m       | 048-log-rev-r1-sec.md   | f2e93dd0 | F1 zap script executable/args unpinned; depends_on never read (guard bypass)                                                                                                           |
 | 2026-12-08 11:42 | 5    | orchestrator                            | status Changes Requested                | —        | —                       | —        | round 2: full, approach: change                                                                                                                                                        |
+| 2026-12-08 11:47 | 2    | orchestrator                            | merge origin/dev (pre-review merge-dev) | —        | —                       | 094025ee | conflicts: README.md (dev moved Install/Upgrade to docs/user-guide.md, task 047) → took dev's; release-workflow.test.mjs → kept both (376 pass)                                        |
+| 2026-12-08 11:47 | 2    | orchestrator                            | status In Progress                      | —        | —                       | —        | round 2                                                                                                                                                                                |
 
 ## Decisions
 
@@ -42,6 +44,7 @@ task: 048 · branch: task/048-homebrew-cask-installs-the-helper-on-install-and-u
 - 2026-12-08 11:42 — note N10 (valid_uid accepts 4294967294): accept — helper-install.sh unchanged by this task.
 - 2026-12-08 11:42 — security notes (same-user swap of install.sh before the sudo step; HOMEBREW_SUDO_THROUGH_SUDO_USER uid): accept — same trust as the app's admin-prompt path / read in source; written to task doc §8 Known limits and go in the PR's human-review section.
 - 2026-12-08 11:42 — side effect: the round-1 normal reviewer's `brew uninstall --cask` of its scratch cask auto-removed unrelated formulae on the host (onnx, onnxruntime, protobuf, re2, possibly more); reported to the human. Fix prompts tell agents to set HOMEBREW_NO_AUTOREMOVE=1 for any brew uninstall.
+- 2026-12-08 11:47 — README conflict resolved by taking dev's README: 047 moved the Install/Upgrade/Helper text to docs/user-guide.md; the round-2 implementer re-applies 048's D7/D10 text there (task doc §2 Docs line already names user-guide.md if 047 merged first).
 
 ## Related logs
 
