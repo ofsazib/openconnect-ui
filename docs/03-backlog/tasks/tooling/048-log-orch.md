@@ -21,6 +21,7 @@ task: 048 · branch: task/048-homebrew-cask-installs-the-helper-on-install-and-u
 | 2026-12-08 11:42 | 5    | orchestrator                            | status Changes Requested                | —        | —                       | —        | round 2: full, approach: change                                                                                                                                                        |
 | 2026-12-08 11:47 | 2    | orchestrator                            | merge origin/dev (pre-review merge-dev) | —        | —                       | 094025ee | conflicts: README.md (dev moved Install/Upgrade to docs/user-guide.md, task 047) → took dev's; release-workflow.test.mjs → kept both (376 pass)                                        |
 | 2026-12-08 11:47 | 2    | orchestrator                            | status In Progress                      | —        | —                       | —        | round 2                                                                                                                                                                                |
+| 2026-12-08 12:09 | 2    | task-implementer (Opus, fix, fresh)     | green                                   | 22m      | 048-log-imp-r2.md       | 321828f4 | approach change: closed list over Ruby source (cask-source-check.rb, Prism) + tightened JSON pins, stated limits K10–K12                                                               |
 
 ## Decisions
 
@@ -45,6 +46,8 @@ task: 048 · branch: task/048-homebrew-cask-installs-the-helper-on-install-and-u
 - 2026-12-08 11:42 — security notes (same-user swap of install.sh before the sudo step; HOMEBREW_SUDO_THROUGH_SUDO_USER uid): accept — same trust as the app's admin-prompt path / read in source; written to task doc §8 Known limits and go in the PR's human-review section.
 - 2026-12-08 11:42 — side effect: the round-1 normal reviewer's `brew uninstall --cask` of its scratch cask auto-removed unrelated formulae on the host (onnx, onnxruntime, protobuf, re2, possibly more); reported to the human. Fix prompts tell agents to set HOMEBREW_NO_AUTOREMOVE=1 for any brew uninstall.
 - 2026-12-08 11:47 — README conflict resolved by taking dev's README: 047 moved the Install/Upgrade/Helper text to docs/user-guide.md; the round-2 implementer re-applies 048's D7/D10 text there (task doc §2 Docs line already names user-guide.md if 047 merged first).
+- 2026-12-08 12:09 — approach pick (round 2): closed list plus stated limits — G1a cask-source-check.rb (Prism over the rendered cask's Ruby, closed CALLS/HASH_KEYS/INTERPOLATED tables, default branch refuses) before brew loads the cask; G1b cask-sudo-check.mjs pins postflight/uninstall/zap, caveats null, depends_on only macos, all variations. Remaining risk (K10–K12) written to task doc §8 Known limits and goes in the PR's human-review section.
+- 2026-12-08 12:09 — applied the implementer's proposed task-doc text: §8 Known limits (two layers + not covered), §8b allow-list, §13 Desktop 1. architecture.md:5 left unchanged (still true for the app path; no architecture change in this task).
 
 ## Related logs
 
@@ -55,3 +58,4 @@ task: 048 · branch: task/048-homebrew-cask-installs-the-helper-on-install-and-u
 - 048-log-imp-r1.md
 - 048-log-rev-r1.md
 - 048-log-rev-r1-sec.md
+- 048-log-imp-r2.md

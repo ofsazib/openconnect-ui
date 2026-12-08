@@ -95,7 +95,7 @@ at next launch.` and the install still succeeds.
   install.sh checks run as today.
 - Old Helper still present at postflight (uninstall failed): install.sh replaces it (existing
   install path is idempotent — verify).
-- Known limits: the Tunnel up before an upgrade drops; a `brew upgrade` with no TTY fails at the old cask's uninstall step and is rolled back; a user without sudo rights can't `brew install` the cask (zip install still works). Accepted at review r1: a process running as the same user can swap the bundle's install.sh before the cask's sudo step runs (same trust as the app's administrator-prompt path); with `HOMEBREW_SUDO_THROUGH_SUDO_USER` the Helper allows the uid of whoever calls the inner sudo (read in source, not run).
+- Known limits: the Tunnel up before an upgrade drops; a `brew upgrade` with no TTY fails at the old cask's uninstall step and is rolled back; a user without sudo rights can't `brew install` the cask (zip install still works). Accepted at review r1: a process running as the same user can swap the bundle's install.sh before the cask's sudo step runs (same trust as the app's administrator-prompt path); with `HOMEBREW_SUDO_THROUGH_SUDO_USER` the Helper allows the uid of whoever calls the inner sudo (read in source, not run). The release jobs check the rendered cask in two layers: its Ruby source (Prism, `cask-source-check.rb`: a closed list of DSL calls with literal arguments) before brew loads it, and Homebrew's JSON form (`cask-sudo-check.mjs`: app, postflight, uninstall, zap pinned; no caveats; depends_on only macos). Not covered: a Homebrew release giving an allowed call or pinned value a new root effect; a Ruby other than Homebrew's parsing the file differently from Prism; JSON keys other than those pinned (values of arch, version, sha256, url, name, desc, homepage, livecheck); a user editing their local tap.
 
 ## 8b. Hostile shapes
 
@@ -106,7 +106,7 @@ at next launch.` and the install still succeeds.
   a script path outside `#{appdir}/OpenConnect UI.app/Contents/Resources/helper/`; any value
   from the environment (no ENV read in the cask step).
 - Allow-list: exactly the one `system_command` with the fixed executable and no argument;
-  the cask test fails on any other `sudo: true` command in postflight.
+  `cask-source-check.rb` refuses any call, key or node outside its closed list, and `cask-sudo-check.mjs` any root-capable value other than the template's.
 
 ## 8c. Rulings (human, 2026-12-08, plan review r1)
 
@@ -157,7 +157,7 @@ at next launch.` and the install still succeeds.
 
 ### Desktop
 
-- [ ] `release-cask.test.mjs`: postflight present, sudo, must_succeed false, no argument; `cask-sudo-check` on the rendered cask: the only sudo artifacts are postflight's install.sh and uninstall's uninstall.sh.
+- [ ] `release-cask.test.mjs`: postflight present, sudo, must_succeed false, no argument; `cask-sudo-check` on the rendered cask: the only sudo artifacts are postflight's install.sh and uninstall's uninstall.sh; `cask-source-check.rb` on the rendered cask passes; each refused construct row fails.
 - [ ] `brew style` / `brew audit --cask` on the rendered cask pass.
 - [ ] `release-install-test` passes in CI (passwordless sudo: Helper installed; fallback forced by a planted path).
 - [ ] Hand check on a Mac: install, upgrade, sudo refused (QA notes); output in the PR.
