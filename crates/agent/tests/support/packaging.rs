@@ -47,6 +47,8 @@ pub enum Macho {
     X86VersionMin,
     /// `x86_64` + `arm64` + `arm64e`, minos 13.0.
     ThreeSlices,
+    /// `x86_64` + `arm64e`, minos 13.0: two slices, one of them not `arm64`.
+    X86AndArm64e,
 }
 
 fn fixture_dir() -> &'static Path {
@@ -106,6 +108,7 @@ pub fn macho(kind: Macho) -> PathBuf {
         Macho::Arm64Only => compile("arm64", &["arm64"], "13.0"),
         Macho::X86Only => compile("x86", &["x86_64"], "13.0"),
         Macho::ThreeSlices => compile("three", &["x86_64", "arm64", "arm64e"], "13.0"),
+        Macho::X86AndArm64e => compile("x86e", &["x86_64", "arm64e"], "13.0"),
         Macho::Mixed13And14 => lipo(
             "mixed",
             &[("x86", "x86_64", "13.0"), ("arm14", "arm64", "14.0")],

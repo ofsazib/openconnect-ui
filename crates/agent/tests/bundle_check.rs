@@ -363,10 +363,8 @@ fn check_bundle_refuses_wrong_archs_and_minos() {
             "Contents/MacOS/agent: archs are 'x86_64 arm64 arm64e', not x86_64 arm64",
         ),
         (
-            "helper is the system's true (x86_64 arm64e)",
-            Box::new(|app: &Path| {
-                fs::copy("/usr/bin/true", app.join("Contents/MacOS/helper")).unwrap();
-            }),
+            "helper x86_64 + arm64e (built here, not a host binary)",
+            Box::new(put("Contents/MacOS/helper", Macho::X86AndArm64e)),
             true,
             "Contents/MacOS/helper: archs are 'x86_64 arm64e', not x86_64 arm64",
         ),
