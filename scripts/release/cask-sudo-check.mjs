@@ -1,15 +1,18 @@
 #!/usr/bin/env node
-// The rendered cask's root actions, whole-cask (task 048 G1; plan review F1, F4). The release
-// workflow's `cask` and `dry-cask` jobs run it on the output of
-// `brew info --cask --json=v2 --variations <cask>` for the cask they rendered, in their scratch
-// tap, so Homebrew's own loader parses the cask (no pattern over the Ruby text). Zero
-// dependencies; Node >= 20.
+// The rendered cask's root-capable values in Homebrew's JSON form (task 048 G1; plan review F1,
+// F4; review r1 F5, security F1). The release workflow's `cask` and `dry-cask` jobs run it on the
+// output of `brew info --cask --json=v2 --variations <cask>` for the cask they rendered, in their
+// scratch tap, after scripts/release/cask-source-check.rb has held that cask's Ruby source to a
+// closed list of calls (so no Ruby outside that list runs when brew loads it). This check pins
+// what those allowed calls do, as Homebrew's own loader reports it. Zero dependencies; Node >= 20.
 //
 // usage: node scripts/release/cask-sudo-check.mjs <info.json> --bundle-id <id>
 // The document must be {casks: [one cask], formulae: [] or absent}. The cask must hold no
-// `language_variations` and a `variations` object (present only with --variations) whose every
-// value is an object without `language_variations`. Each artifact list, `casks[0].artifacts` and
-// every `variations.<tag>.artifacts`, must hold exactly one each of these four, nothing else:
+// `language_variations`, `caveats` null, `depends_on` an object whose keys are within {macos}
+// (no cask or formula dependency), and a `variations` object (present only with --variations)
+// whose every value is an object with keys within {url, sha256, depends_on, artifacts}, its
+// `depends_on` held like the cask's. Each artifact list, `casks[0].artifacts` and every
+// `variations.<tag>.artifacts`, must hold exactly one each of these four, nothing else:
 //   app               {app: ["OpenConnect UI.app"], target: <absolute path ending
 //                     /OpenConnect UI.app, no . or .. segment>}
 //   postflight_steps  equal to POSTFLIGHT (the template block's JSON: the quarantine removal, the
@@ -17,9 +20,10 @@
 //   uninstall         equal to [{launchctl: "<id>.helper", quit: "<id>",
 //                     script: {executable: "<app target>/Contents/Resources/helper/uninstall.sh",
 //                     sudo: true}}]
-//   zap               one entry with keys from {script, trash}: script's keys from
-//                     {executable, args} (so no sudo), executable a string, args strings; trash a
-//                     list of strings each starting ~/ with no . or .. segment
+//   zap               equal to zapOf(<id>): the template's Keychain loop under /bin/sh (no sudo)
+//                     and its six trash paths under ~/Library
+// Not read: the cask's other JSON keys (the calls cask-source-check.rb allows besides these:
+// arch, version, sha256, url, name, desc, homepage, livecheck).
 // Prints `cask-sudo-check: ok`. Exit: 0 ok; 1 a refused shape (named on stderr); 2 usage or an
 // unreadable file.
 import { readFileSync } from 'node:fs';
@@ -28,6 +32,8 @@ import { isDeepStrictEqual } from 'node:util';
 
 const APP_NAME = 'OpenConnect UI.app';
 const KINDS = ['app', 'postflight_steps', 'uninstall', 'zap'];
+const VARIATION_KEYS = ['url', 'sha256', 'depends_on', 'artifacts'];
+const DEPENDS_ON_KEYS = ['macos'];
 const INSTALL_SH = '{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh';
 const MARKER = '{{temp}}/ocui-helper-installed';
 const POSTFLIGHT = [
@@ -67,7 +73,6 @@ function die(code, why) {
 
 const refuse = (why) => die(1, `cask-sudo-check: ${why}`);
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const isStrings = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string');
 const keysOnly = (o, allowed) => Object.keys(o).every((k) => allowed.includes(k));
 const plainSegments = (p) => p.split('/').every((s) => s !== '.' && s !== '..');
 
@@ -96,15 +101,45 @@ if (doc.formulae !== undefined && !(Array.isArray(doc.formulae) && doc.formulae.
 const cask = doc.casks[0];
 if (!isObject(cask)) refuse('casks[0] is not an object');
 if (Object.hasOwn(cask, 'language_variations')) refuse('casks[0]: language_variations is not allowed');
+if (cask.caveats !== null) refuse(`casks[0]: caveats is ${JSON.stringify(cask.caveats)}; allowed: null`);
+checkDependsOn('casks[0]', cask.depends_on);
 checkArtifacts('casks[0].artifacts', cask.artifacts);
 if (!isObject(cask.variations)) refuse('casks[0].variations is not an object (run brew info with --variations)');
 for (const [tag, variation] of Object.entries(cask.variations)) {
   const where = `casks[0].variations.${tag}`;
   if (!isObject(variation)) refuse(`${where} is not an object`);
   if (Object.hasOwn(variation, 'language_variations')) refuse(`${where}: language_variations is not allowed`);
+  if (!keysOnly(variation, VARIATION_KEYS)) refuse(`${where} has keys ${Object.keys(variation).join(', ')}; allowed: ${VARIATION_KEYS.join(', ')}`);
+  if (Object.hasOwn(variation, 'depends_on')) checkDependsOn(where, variation.depends_on);
   if (Object.hasOwn(variation, 'artifacts')) checkArtifacts(`${where}.artifacts`, variation.artifacts);
 }
 process.stdout.write('cask-sudo-check: ok\n');
+
+/** The template's zap, for bundle id `id`. */
+function zapOf(id) {
+  return [
+    {
+      script: {
+        executable: '/bin/sh',
+        args: ['-c', `i=0; while [ $i -lt 500 ] && /usr/bin/security delete-generic-password -s ${id} >/dev/null 2>&1; do i=$((i+1)); done`],
+      },
+      trash: [
+        `~/Library/Application Support/${id}`,
+        `~/Library/Caches/${id}`,
+        `~/Library/HTTPStorages/${id}`,
+        `~/Library/Logs/${id}`,
+        `~/Library/Preferences/${id}.plist`,
+        `~/Library/Saved Application State/${id}.savedState`,
+      ],
+    },
+  ];
+}
+
+/** Holds a depends_on value to an object whose keys are within DEPENDS_ON_KEYS; refuses (exits) on anything else. */
+function checkDependsOn(where, dependsOn) {
+  if (!isObject(dependsOn)) refuse(`${where}: depends_on is not an object`);
+  if (!keysOnly(dependsOn, DEPENDS_ON_KEYS)) refuse(`${where}: depends_on has keys ${Object.keys(dependsOn).join(', ')}; allowed: ${DEPENDS_ON_KEYS.join(', ')}`);
+}
 
 /** Holds one artifact list to the four pinned artifacts; refuses (exits) on anything else. */
 function checkArtifacts(where, list) {
@@ -136,19 +171,6 @@ function checkArtifacts(where, list) {
   const uninstall = [{ launchctl: `${id}.helper`, quit: id, script: { executable: `${target}/Contents/Resources/helper/uninstall.sh`, sudo: true } }];
   if (!isDeepStrictEqual(found.uninstall.uninstall, uninstall)) refuse(`${where}: uninstall is not the pinned ${JSON.stringify(uninstall)}`);
 
-  const zaps = found.zap.zap;
-  if (!Array.isArray(zaps) || zaps.length !== 1 || !isObject(zaps[0])) refuse(`${where}: zap is not one entry`);
-  const zap = zaps[0];
-  if (!keysOnly(zap, ['script', 'trash'])) refuse(`${where}: zap has keys ${Object.keys(zap).join(', ')}; allowed: script, trash`);
-  if (Object.hasOwn(zap, 'script')) {
-    const s = zap.script;
-    if (!isObject(s) || !keysOnly(s, ['executable', 'args'])) refuse(`${where}: zap script has keys ${isObject(s) ? Object.keys(s).join(', ') : typeof s}; allowed: executable, args`);
-    if (typeof s.executable !== 'string') refuse(`${where}: zap script executable is not a string`);
-    if (Object.hasOwn(s, 'args') && !isStrings(s.args)) refuse(`${where}: zap script args are not strings`);
-  }
-  if (Object.hasOwn(zap, 'trash')) {
-    const t = zap.trash;
-    if (!isStrings(t)) refuse(`${where}: zap trash is not a list of strings`);
-    for (const p of t) if (!p.startsWith('~/') || !plainSegments(p.slice(2))) refuse(`${where}: zap trash ${JSON.stringify(p)} is not a path under ~/`);
-  }
+  const zap = zapOf(id);
+  if (!isDeepStrictEqual(found.zap.zap, zap)) refuse(`${where}: zap is not the pinned ${JSON.stringify(zap)}`);
 }

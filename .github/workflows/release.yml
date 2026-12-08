@@ -171,6 +171,7 @@ jobs:
           echo "bundle-id=$id" >> "$GITHUB_OUTPUT"
       - name: brew style and brew audit --cask --strict (AC 3)
         run: |
+          brew ruby scripts/release/cask-source-check.rb cask/openconnect-ui.rb
           brew tap-new --no-git ofsazib/tap
           tap_dir=$(brew --repository ofsazib/tap)
           mkdir -p "$tap_dir/Casks"
@@ -315,6 +316,7 @@ jobs:
           echo "bundle-id=$id" >> "$GITHUB_OUTPUT"
       - name: brew style and brew audit --cask --strict (AC 3)
         run: |
+          brew ruby scripts/release/cask-source-check.rb cask/openconnect-ui.rb
           brew tap-new --no-git ofsazib/tap
           tap_dir=$(brew --repository ofsazib/tap)
           mkdir -p "$tap_dir/Casks"

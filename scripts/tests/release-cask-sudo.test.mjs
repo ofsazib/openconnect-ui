@@ -1,5 +1,6 @@
-// Task 048 G1 (T16; plan review F1, F4): scripts/release/cask-sudo-check.mjs holds the JSON of
-// `brew info --cask --json=v2 --variations` on the rendered cask to a closed shape. The two
+// Task 048 G1 (T16; plan review F1, F4; review r1 F5 (a), security F1):
+// scripts/release/cask-sudo-check.mjs holds the JSON of `brew info --cask --json=v2 --variations`
+// on the rendered cask to a closed shape. The two
 // fixtures were captured that way from the golden casks fixtures/cask-sonoma.rb and
 // fixtures/cask-sonoma-sequoia.rb in a scratch local tap (Homebrew 7.0.19, task 048 impl log);
 // a template change re-captures them the same way. Each refused row is one edit of a fixture, a
@@ -95,18 +96,41 @@ const REFUSED = [
   ['uninstall script without sudo', (d) => delete uninstall(d).script.sudo, 'uninstall is not the pinned'],
   ['uninstall without launchctl', (d) => delete uninstall(d).launchctl, 'uninstall is not the pinned'],
   ['a second uninstall entry', (d) => art(d, 'uninstall').uninstall.push({ delete: '/x' }), 'uninstall is not the pinned'],
-  // zap directives (closed: script without sudo, trash under ~/)
-  ['zap pkgutil', (d) => (zap(d).pkgutil = 'com.example.pkg'), 'zap has keys'],
-  ['zap delete', (d) => (zap(d).delete = '/Library/X'), 'zap has keys'],
-  ['zap rmdir', (d) => (zap(d).rmdir = '/Library/X'), 'zap has keys'],
-  ['zap script with sudo', (d) => (zap(d).script.sudo = true), 'zap script has keys'],
-  ['zap script with another key', (d) => (zap(d).script.must_succeed = false), 'zap script has keys'],
-  ['zap script executable not a string', (d) => (zap(d).script.executable = ['/bin/sh']), 'zap script executable'],
-  ['zap trash outside ~/', (d) => zap(d).trash.push('/Library/X'), 'zap trash'],
-  ['zap trash ~/..', (d) => zap(d).trash.push('~/../x'), 'zap trash'],
-  ['zap trash ~ alone', (d) => zap(d).trash.push('~'), 'zap trash'],
-  ['zap trash not a list', (d) => (zap(d).trash = '~/x'), 'zap trash'],
-  ['a second zap entry', (d) => art(d, 'zap').zap.push({ trash: ['~/x'] }), 'zap is not one entry'],
+  // zap (pinned to the template's value: security review r1 F1, its probe rows first)
+  ['zap script /usr/bin/sudo', (d) => (zap(d).script = { executable: '/usr/bin/sudo', args: ['-n', '/bin/rm', '-rf', '/Library/X'] }), 'zap is not the pinned'],
+  ['zap script /bin/sh -c "sudo …"', (d) => (zap(d).script.args = ['-c', 'sudo -n /bin/rm -rf /Library/X']), 'zap is not the pinned'],
+  ['zap script /usr/bin/env sudo', (d) => (zap(d).script = { executable: '/usr/bin/env', args: ['sudo', '-n', '/bin/launchctl', 'bootout', 'system/x'] }), 'zap is not the pinned'],
+  ['zap script osascript with administrator privileges', (d) => (zap(d).script = { executable: '/usr/bin/osascript', args: ['-e', 'do shell script "x" with administrator privileges'] }), 'zap is not the pinned'],
+  ['zap script the staged install.sh', (d) => (zap(d).script = { executable: 'OpenConnect UI.app/Contents/Resources/helper/install.sh' }), 'zap is not the pinned'],
+  ['zap script another Keychain service', (d) => (zap(d).script.args[1] = zap(d).script.args[1].replace(ID, 'com.apple.x')), 'zap is not the pinned'],
+  ['zap script without args', (d) => delete zap(d).script.args, 'zap is not the pinned'],
+  ['zap without script', (d) => delete zap(d).script, 'zap is not the pinned'],
+  ['zap pkgutil', (d) => (zap(d).pkgutil = 'com.example.pkg'), 'zap is not the pinned'],
+  ['zap delete', (d) => (zap(d).delete = '/Library/X'), 'zap is not the pinned'],
+  ['zap rmdir', (d) => (zap(d).rmdir = '/Library/X'), 'zap is not the pinned'],
+  ['zap script with sudo', (d) => (zap(d).script.sudo = true), 'zap is not the pinned'],
+  ['zap script with another key', (d) => (zap(d).script.must_succeed = false), 'zap is not the pinned'],
+  ['zap script executable not a string', (d) => (zap(d).script.executable = ['/bin/sh']), 'zap is not the pinned'],
+  ['zap trash outside ~/', (d) => zap(d).trash.push('/Library/X'), 'zap is not the pinned'],
+  ['zap trash another path under ~/', (d) => zap(d).trash.push('~/Documents'), 'zap is not the pinned'],
+  ['zap trash ~/..', (d) => zap(d).trash.push('~/../x'), 'zap is not the pinned'],
+  ['zap trash a path dropped', (d) => zap(d).trash.pop(), 'zap is not the pinned'],
+  ['zap trash not a list', (d) => (zap(d).trash = '~/x'), 'zap is not the pinned'],
+  ['a second zap entry', (d) => art(d, 'zap').zap.push({ trash: ['~/x'] }), 'zap is not the pinned'],
+  // caveats and depends_on (review r1 F5 (a), security F1): no caveats, no cask or formula dependency
+  ['caveats text', (d) => (cask(d).caveats = 'x'), 'casks[0]: caveats is "x"; allowed: null'],
+  ['caveats an empty string', (d) => (cask(d).caveats = ''), 'caveats is ""'],
+  ['no caveats key', (d) => delete cask(d).caveats, 'caveats is undefined'],
+  ['depends_on cask', (d) => (cask(d).depends_on.cask = ['evil-pkg-cask']), 'casks[0]: depends_on has keys macos, cask; allowed: macos'],
+  ['depends_on formula', (d) => (cask(d).depends_on.formula = ['x']), 'depends_on has keys macos, formula'],
+  ['depends_on arch', (d) => (cask(d).depends_on.arch = [{ type: 'arm', bits: 64 }]), 'depends_on has keys macos, arch'],
+  ['depends_on an unknown key', (d) => (cask(d).depends_on.ocui_test = 1), 'depends_on has keys macos, ocui_test'],
+  ['depends_on not an object', (d) => (cask(d).depends_on = ['x']), 'casks[0]: depends_on is not an object'],
+  ['no depends_on', (d) => delete cask(d).depends_on, 'casks[0]: depends_on is not an object'],
+  ['a variation depends_on cask', (d) => (cask(d).variations.sonoma.depends_on = { macos: { '>=': ['14'] }, cask: ['evil'] }), 'variations.sonoma: depends_on has keys macos, cask'],
+  ['a variation depends_on not an object', (d) => (cask(d).variations.tahoe.depends_on = 'x'), 'variations.tahoe: depends_on is not an object'],
+  ['a variation caveats', (d) => (cask(d).variations.tahoe.caveats = 'x'), 'variations.tahoe has keys url, sha256, caveats'],
+  ['a variation unknown key', (d) => (cask(d).variations.tahoe.ocui_test = 1), 'variations.tahoe has keys url, sha256, ocui_test'],
   // postflight (pinned to the template block's JSON)
   ['a second sudo run in postflight', (d) => steps(d).push({ command: { path: '/x' }, sudo: true, type: 'run' }), 'postflight_steps is not the pinned'],
   ['install.sh with args', (d) => (installStep(d).args = ['0']), 'postflight_steps is not the pinned'],

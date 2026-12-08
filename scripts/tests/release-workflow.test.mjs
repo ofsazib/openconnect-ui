@@ -393,6 +393,7 @@ const DRY = [
   ['github.token in dry-install-test', replaceInJob('dry-install-test', '    env:\n', '    env:\n      GH_TOKEN: ${{ github.token }}\n'), ['release.yml: jobs.dry-install-test.env.GH_TOKEN: expression refused']],
   // Parity: dry-cask runs the cask job's steps.
   ['dry-cask step differs from cask', replaceInJob('dry-cask', '      - name: render the cask\n', '      - name: render a cask\n'), ['release.yml: jobs.dry-cask.steps: must equal jobs.cask.steps']],
+  ['dry-cask without the cask-source-check (task 048)', replaceInJob('dry-cask', '          brew ruby scripts/release/cask-source-check.rb cask/openconnect-ui.rb\n', ''), ['release.yml: jobs.dry-cask.steps: must equal jobs.cask.steps']],
   ['dry-cask without the cask-sudo-check (task 048)', replaceInJob('dry-cask', '          node scripts/release/cask-sudo-check.mjs cask-info.json --bundle-id "$id"\n', ''), ['release.yml: jobs.dry-cask.steps: must equal jobs.cask.steps']],
   ['dry-cask without the audit', replaceInJob('dry-cask', '          brew audit --cask --strict ofsazib/tap/openconnect-ui\n', ''), ['release.yml: jobs.dry-cask.steps: must equal jobs.cask.steps']],
   ['dry-cask on another image', replaceInJob('dry-cask', '    runs-on: macos-15\n', '    runs-on: macos-26\n'), ['release.yml: jobs.dry-cask.runs-on: must equal jobs.cask.runs-on']],
@@ -559,6 +560,24 @@ test('T17: the cask job runs cask-sudo-check on brew info --variations after the
     '          node scripts/release/cask-sudo-check.mjs cask-info.json --bundle-id "$id"',
   ]);
   assert.equal(lines.filter((l) => l.includes('cask-sudo-check')).length, 1);
+});
+
+// Task 048 T18 wiring (review r1 F5): the rendered cask's Ruby source is checked before any brew
+// command of the job loads it (brew trust, style, audit and info evaluate the cask file).
+test('T18: the cask job runs cask-source-check on the rendered cask before brew loads it', () => {
+  const [a, b] = jobSection(RELEASE, 'cask');
+  const lines = RELEASE.slice(a, b).split('\n');
+  const run = lines.indexOf('      - name: brew style and brew audit --cask --strict (AC 3)');
+  assert.ok(run >= 0, 'no AC 3 step');
+  assert.deepEqual(lines.slice(run + 1, run + 4), [
+    '        run: |',
+    '          brew ruby scripts/release/cask-source-check.rb cask/openconnect-ui.rb',
+    '          brew tap-new --no-git ofsazib/tap',
+  ]);
+  const render = lines.findIndex((l) => l.includes('--out cask/openconnect-ui.rb'));
+  const firstBrew = lines.findIndex((l, i) => i > render && /^\s+brew /.test(l));
+  assert.ok(render >= 0 && firstBrew === run + 2, 'the source check is the first brew command after the render');
+  assert.equal(lines.filter((l) => l.includes('cask-source-check')).length, 1);
 });
 
 // Task 047 (plan G1): check.yml's job coverage must equal the lint's COVERAGE; codecov/codecov-action

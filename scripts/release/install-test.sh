@@ -9,6 +9,8 @@
 # named ofsazib/tap (`brew tap-new --no-git`), so `brew install --cask ofsazib/tap/openconnect-ui`
 # runs before the real tap changes. Checks, in order (each prints `install-test: <check>: ok`; the
 # first failure prints `install-test: <check>: FAILED` and exits 1):
+#   048   the cask file passes scripts/release/cask-source-check.rb (`brew ruby`), before any brew
+#         command loads it
 #   AC 4  installed: the app is in /Applications; no file or directory in it carries
 #         com.apple.quarantine (`find -xattrname`)
 #   048   the cask installed the Helper (task 048 AC 2; the runner's sudo needs no password, so the
@@ -115,6 +117,10 @@ helper_answers() {
 	got=$("$AGENT" --ping-helper) || return 1
 	[ "$got" = "$want" ] || { echo "install-test: ping: '$got', want '$want'" >&2; return 1; }
 }
+
+# Task 048 G1: the cask's Ruby source is held to the closed list of calls before brew loads it
+# (the dry run's cask is local-cask.mjs's copy, with its url line replaced).
+check "cask source check" brew ruby "${BASH_SOURCE[0]%/*}/cask-source-check.rb" "$cask"
 
 # Local tap ofsazib/tap holding the rendered cask.
 step "local tap" brew tap-new --no-git ofsazib/tap
