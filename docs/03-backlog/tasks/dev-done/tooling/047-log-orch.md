@@ -1,6 +1,6 @@
 # 047 — orchestration log
 
-task: 047 · branch: task/047-open-source-readiness · security_sensitive: false · risk: normal · started: 2026-12-07 14:39 · pr:
+task: 047 · branch: task/047-open-source-readiness · security_sensitive: false · risk: normal · started: 2026-12-07 14:39 · pr: https://github.com/ofsazib/openconnect-ui/pull/99
 
 ## Timeline
 
@@ -44,6 +44,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-08 11:27 | 4    | orchestrator                                           | pushed after network outage; merge-recheck --pre-review: continue                   |                       |                         | 53e12096 | round 2 reviewer spawned (fresh, normal)                                                                                                                                                                                                                                                                                            |
 | 2026-12-08 11:35 | 4    | task-reviewer (Opus, normal, round 2)                  | PASS                                                                                | 7m                    | 047-log-rev-r2.md       | 84ccf8f6 | sec F1 fixed (24 lint probes refused); merge-check N1 fixed; perf_idle flake (1/5 runner jobs) noted                                                                                                                                                                                                                                |
 | 2026-12-08 11:35 | 6    | orchestrator                                           | status In Review                                                                    |                       |                         |          | archived to dev-done/tooling; lessons row release-cache-scope; KF-023 added                                                                                                                                                                                                                                                         |
+| 2026-12-08 11:36 | 6    | orchestrator | PR opened | | | | https://github.com/ofsazib/openconnect-ui/pull/99 |
 
 ## Decisions
 
