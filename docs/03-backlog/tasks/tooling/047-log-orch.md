@@ -35,6 +35,9 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-08 01:38 | 2    | orchestrator | merged origin/dev b389adb2 (045.03; merge-recheck --pre-review: merge-dev) | | | 0508da70 | known-failures.md: dev re-filed KF-020/KF-021 (fixed by 047, kept deleted) and added KF-022 (bundle_check on a macOS 27 host; kept); clippy agent+helper and render/screenshot tests green |
 | 2026-12-08 09:11 | 2    | task-implementer (Opus, build, resumed) | green | 454m (incl. CI waits) | 047-log-imp-r1f.md | d47cf363 | xpc_e2e race + sibling fixed; Settings PNGs re-rendered after 045.03; F1 run 47901890407 green at d56a5ab4 (app + coverage; merge check pass; Codecov tokenless refused → warning, §8 known limit) |
 | 2026-12-08 09:11 | 4    | orchestrator | merge-recheck --pre-review: continue | | | | reviewers spawned |
+| 2026-12-08 09:19 | 4    | task-reviewer (Opus, normal) | PASS | 6m | 047-log-rev-r1.md | 0982c632 | notes N1–N3 |
+| 2026-12-08 09:19 | 4    | task-reviewer (Opus, security) | FAIL | 7m | 047-log-rev-r1-sec.md | 0982c632 | F1 release-cache integrity: check.yml now runs on push to main, where the codecov CLI (`latest`, key from keybase) and unpinned brew/pipx installs run in main's cache scope, which release.yml's tag build restores; workflow-lint.mjs:53 claim false |
+| 2026-12-08 09:19 | 5    | orchestrator | status Changes Requested; F1 fix needs a human ruling | | | | options (a) no push-to-main trigger, (b) release build stops restoring main-scope caches, (c) known limit + narrowed claims |
 
 ## Decisions
 
@@ -62,6 +65,9 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-08 01:38 — process slip: the implementer was resumed one step before the --pre-review merge-dev merge; told it to pull 0508da70 before any commit. No work lost.
 - 2026-12-08 09:11 — targeted security pass: now spawned (reverses the 14:39 entry) — the build added or changed guards: workflow-lint G1 (only the pinned coverage job), coverage-merge-check.mjs (tolerates ≤1 partial profile), the library-validation probe gate in openconnect_bundle; plus the Codecov outbound upload. Round 1 PASSes only when both reviews PASS.
 - 2026-12-08 09:11 — verified run 47901890407: headSha d56a5ab4, both jobs success, 2425/2425 tests in each; no code change after d56a5ab4 (docs only).
+- 2026-12-08 09:19 — round 1 FAIL (security F1). Verified: check.yml triggers include push to main (check.yml:11-14); release.yml:4 says main's push run fills caches the tag run reads; workflow-lint.mjs:51-53 claims no other workflow can write such a cache. F1 offers options and changes AC 5 or the release design → needs a human decision before the fix round.
+- 2026-12-08 09:19 — normal-review notes: N1 (coverage-merge-check ignores unparsable warning lines — also sec N1) and the guard default branch: fold into the F1 fix round (tighten: refuse any unparsed `warning:`/`error:` line naming a profile) — a note on a guard is not accepted silently; N2 (library-validation refusal half probe-gated on runners) accept, already in task doc §8 Known limits; N3 (perf test ~40 s) accept, budget unchanged.
+- 2026-12-08 09:19 — security-review notes: N2 (duplicate YAML keys) accept — GitHub rejects duplicate keys, no runnable bypass; recorded in §8 Known limits in the fix round; N3 (gpu-allocator over-listed in notices) accept — already a stated limit (dev-feature unification); N4 (`needs: coverage` on app not refused) accept — the real-file test covers AC 5.
 
 ## Related logs
 
@@ -75,3 +81,5 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - [047-log-imp-r1d.md](047-log-imp-r1d.md)
 - [047-log-imp-r1e.md](047-log-imp-r1e.md)
 - [047-log-imp-r1f.md](047-log-imp-r1f.md)
+- [047-log-rev-r1.md](047-log-rev-r1.md)
+- [047-log-rev-r1-sec.md](047-log-rev-r1-sec.md)
