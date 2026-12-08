@@ -7,3 +7,5 @@ pr: —
 | 1     | task-implementer | Opus  | build (plan fix) | plan    | 192,945 | 7         | 1m 15s   |
 | 1     | task-reviewer    | Opus  | plan (re-check)  | PASS    | 93,700  | 7         | 39s      |
 | 1     | task-implementer | Opus  | build            | partial | 354,715 | 118       | 57m 39s  |
+| 1     | task-reviewer    | Opus  | normal           | FAIL    | 195,759 | 85        | 30m 38s  |
+| 1     | task-reviewer    | Opus  | security         | FAIL    | 108,338 | 32        | 5m 38s   |
