@@ -1,6 +1,7 @@
 // Task 047: scripts/coverage-merge-check.mjs, the profile-merge check of the CI coverage job
 // (scripts/app-test.sh --lcov). Rows over the warning reasons, the partial-profile count on both
-// sides of MAX_UNREADABLE, the lcov shapes, and the command line.
+// sides of MAX_UNREADABLE, the lcov shapes, the diagnostic lines that don't parse (round 2, N1),
+// and the command line.
 // Run: node --test 'scripts/tests/*.test.mjs' (scripts/app-test.sh runs it in `make test`).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { MAX_UNREADABLE, UNREADABLE_REASONS, check, lcovProblems, profileWarnings } from '../coverage-merge-check.mjs';
+import { MAX_UNREADABLE, UNREADABLE_REASONS, check, classify, cleanLine, lcovProblems, profileWarnings } from '../coverage-merge-check.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const LCOV = 'SF:/x/a.rs\nDA:1,1\nend_of_record\nSF:/x/b.rs\nDA:2,0\nend_of_record\n';
@@ -57,6 +58,51 @@ for (const [name, stderr, lcov, ok, line] of ROWS) {
 
 test('lcovProblems accepts CRLF line ends', () => {
   assert.deepEqual(lcovProblems('SF:/x/a.rs\r\nend_of_record\r\n'), []);
+});
+
+// Round 2 (review N1): the default branch refuses. Every stderr line is cleaned (ANSI, CR); a
+// diagnostic (warning:/error: at the start, any case, after whitespace; or a .profraw/.profdata
+// name) that is not exactly the WARNING shape fails the check. (name, stderr, ok, a line the output
+// must hold)
+const ESC = '\x1b';
+const DIAGNOSTIC_ROWS = [
+  ['CRLF partial-profile warning (cleaned, parsed)', `warning: /t/a.profraw: ${PARTIAL}\r\n`, true, 'coverage:   /t/a.profraw'],
+  ['ANSI-coloured partial-profile warning (cleaned, parsed)', `${ESC}[0;1;35mwarning: ${ESC}[0m/t/a.profraw: ${PARTIAL}${ESC}[0m\n`, true, 'coverage:   /t/a.profraw'],
+  ['ANSI OSC sequence before a partial-profile warning (cleaned, parsed)', `${ESC}]8;;x${ESC}\\warning: /t/a.profraw: ${PARTIAL}\n`, true, 'coverage:   /t/a.profraw'],
+  ['a .profdata warning', `warning: /t/x.profdata: ${PARTIAL}\n`, false, 'coverage: a diagnostic line that is not a partial-profile warning: "warning: /t/x.profdata:'],
+  ['an error: line', 'error: /t/a.profraw: file header is corrupt\n', false, 'not a partial-profile warning: "error: /t/a.profraw'],
+  ['an error: line naming no profile', 'error: no profile can be merged\n', false, 'not a partial-profile warning: "error: no profile can be merged"'],
+  ['an indented partial-profile warning', `  warning: /t/a.profraw: ${PARTIAL}\n`, false, 'not a partial-profile warning: "  warning: /t/a.profraw'],
+  ['a tab-indented warning', `\twarning: /t/a.profraw: ${PARTIAL}\n`, false, 'not a partial-profile warning'],
+  ['an upper-case Warning:', `Warning: /t/a.profraw: ${PARTIAL}\n`, false, 'not a partial-profile warning: "Warning:'],
+  ['ERROR: with a space before the colon', 'ERROR : merge failed\n', false, 'not a partial-profile warning: "ERROR : merge failed"'],
+  ['a warning naming no profile', 'warning: 2 functions have mismatched data\n', false, 'not a partial-profile warning: "warning: 2 functions have mismatched data"'],
+  ['a CRLF warning naming no profile', 'warning: something\r\n', false, 'not a partial-profile warning: "warning: something"'],
+  ['an ANSI-coloured error:', `${ESC}[31merror${ESC}[0m: bad\n`, false, 'not a partial-profile warning: "error: bad"'],
+  ['a .profraw named in a non-diagnostic line', 'note: /t/a.profraw is truncated\n', false, 'not a partial-profile warning: "note: /t/a.profraw is truncated"'],
+  ['a .profdata named in a non-diagnostic line', 'merged into /t/x.profdata\n', false, 'not a partial-profile warning'],
+  ['plain report output (not a diagnostic)', '    Finished report saved to lcov.info\n\n', true, null],
+  ['a line mentioning warnings mid-text (not a diagnostic)', 'Finished with no warning: all merged\n', true, null],
+];
+for (const [name, stderr, ok, line] of DIAGNOSTIC_ROWS) {
+  test(`check (N1): ${name}`, () => {
+    const r = check(stderr, LCOV);
+    assert.equal(r.ok, ok, r.lines.join('\n'));
+    if (line === null) assert.deepEqual(r.lines, []);
+    else assert.ok(r.lines.some((l) => l.includes(line)), r.lines.join('\n'));
+  });
+}
+
+test('cleanLine removes CSI, OSC, other ESC pairs and CR, nothing else', () => {
+  assert.equal(cleanLine(`${ESC}[1;31mA${ESC}[0m\r`), 'A');
+  assert.equal(cleanLine(`${ESC}]0;t${ESC}\\B${ESC}]0;t\x07C`), 'BC');
+  assert.equal(cleanLine(`${ESC}(BD`), 'BD');
+  assert.equal(cleanLine(`${ESC}`), '');
+  assert.equal(cleanLine('  warning: x  '), '  warning: x  ');
+});
+
+test('classify: a parsed warning is not also an unparsed line', () => {
+  assert.deepEqual(classify(warn('/t/a.profraw', PARTIAL)), { warnings: [{ file: '/t/a.profraw', reason: PARTIAL }], unparsed: [] });
 });
 
 function cli(args) {

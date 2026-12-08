@@ -2,7 +2,7 @@
 
 A native macOS menu-bar app, written in Rust, for OpenConnect VPN connections: Profiles, Keychain-stored passwords, auto-reconnect and a privileged Helper that runs openconnect.
 
-[![CI](https://img.shields.io/github/actions/workflow/status/ofsazib/openconnect-ui/check.yml?branch=main&label=CI)](https://github.com/ofsazib/openconnect-ui/actions/workflows/check.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/ofsazib/openconnect-ui/check.yml?branch=dev&label=CI)](https://github.com/ofsazib/openconnect-ui/actions/workflows/check.yml)
 [![Latest release](https://img.shields.io/github/v/release/ofsazib/openconnect-ui)](https://github.com/ofsazib/openconnect-ui/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/ofsazib/openconnect-ui/total)](https://github.com/ofsazib/openconnect-ui/releases)
 <!-- The Homebrew badge shows the latest GitHub release: the release workflow's tap job writes the cask from that tag, so the two match only when that release's tap job succeeded (shields.io has no badge for a cask in a third-party tap). -->
@@ -10,7 +10,7 @@ A native macOS menu-bar app, written in Rust, for OpenConnect VPN connections: P
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Platform: macOS 13+](https://img.shields.io/badge/macOS-13%2B-lightgrey)](https://github.com/ofsazib/openconnect-ui#install)
 [![Rust MSRV](https://img.shields.io/badge/dynamic/toml?url=https://raw.githubusercontent.com/ofsazib/openconnect-ui/main/Cargo.toml&query=%24.workspace.package%5B%27rust-version%27%5D&label=rust)](rust-toolchain.toml)
-[![Coverage](https://img.shields.io/codecov/c/github/ofsazib/openconnect-ui)](https://codecov.io/gh/ofsazib/openconnect-ui)
+[![Coverage](https://img.shields.io/codecov/c/github/ofsazib/openconnect-ui/dev)](https://codecov.io/gh/ofsazib/openconnect-ui)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
 
 | Menu-bar popover | Settings |

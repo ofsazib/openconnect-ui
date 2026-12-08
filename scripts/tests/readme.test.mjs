@@ -173,14 +173,14 @@ test("today's h2 list is refused (red side)", () => {
 const REPO = 'https://github.com/ofsazib/openconnect-ui';
 /** [alt, image, link]: the closed badge list, in order. */
 const BADGES = [
-  ['CI', 'https://img.shields.io/github/actions/workflow/status/ofsazib/openconnect-ui/check.yml?branch=main&label=CI', `${REPO}/actions/workflows/check.yml`],
+  ['CI', 'https://img.shields.io/github/actions/workflow/status/ofsazib/openconnect-ui/check.yml?branch=dev&label=CI', `${REPO}/actions/workflows/check.yml`],
   ['Latest release', 'https://img.shields.io/github/v/release/ofsazib/openconnect-ui', `${REPO}/releases/latest`],
   ['Downloads', 'https://img.shields.io/github/downloads/ofsazib/openconnect-ui/total', `${REPO}/releases`],
   ['Homebrew tap', 'https://img.shields.io/github/v/release/ofsazib/openconnect-ui?label=homebrew%20tap', 'https://github.com/ofsazib/homebrew-tap'],
   ['License: MIT', 'https://img.shields.io/badge/license-MIT-blue', 'LICENSE'],
   ['Platform: macOS 13+', 'https://img.shields.io/badge/macOS-13%2B-lightgrey', `${REPO}#install`],
   ['Rust MSRV', 'https://img.shields.io/badge/dynamic/toml?url=https://raw.githubusercontent.com/ofsazib/openconnect-ui/main/Cargo.toml&query=%24.workspace.package%5B%27rust-version%27%5D&label=rust', 'rust-toolchain.toml'],
-  ['Coverage', 'https://img.shields.io/codecov/c/github/ofsazib/openconnect-ui', 'https://codecov.io/gh/ofsazib/openconnect-ui'],
+  ['Coverage', 'https://img.shields.io/codecov/c/github/ofsazib/openconnect-ui/dev', 'https://codecov.io/gh/ofsazib/openconnect-ui'],
   ['PRs welcome', 'https://img.shields.io/badge/PRs-welcome-brightgreen', 'CONTRIBUTING.md'],
 ];
 const BADGE = /^\[!\[([^\]]+)\]\(([^)\s]+)\)\]\(([^)\s]+)\)$/;

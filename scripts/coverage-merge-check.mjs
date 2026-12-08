@@ -2,8 +2,13 @@
 // The report step runs `cargo llvm-cov report --failure-mode all`, so llvm-profdata skips a
 // `.profraw` it can't read and prints `warning: <file>.profraw: <reason>` on stderr instead of
 // failing the merge. This script reads that stderr and the lcov file and passes only when:
-// - every such warning has a reason in UNREADABLE_REASONS (a partial profile: the header of a file
-//   whose writer was killed mid-write), and there are at most MAX_UNREADABLE of them;
+// - every stderr line is either not a diagnostic or parses as that one warning shape. Each line is
+//   first cleaned (cleanLine: ANSI escape sequences and CR removed); a cleaned line is a diagnostic
+//   when it starts, after any leading whitespace, with `warning` or `error` and a colon (any case),
+//   or when it names a `.profraw` or `.profdata` file. A diagnostic that does not match WARNING
+//   exactly (no leading whitespace, lower-case `warning: `, a `.profraw` file) fails the check;
+// - every parsed warning has a reason in UNREADABLE_REASONS (a partial profile: the header of a
+//   file whose writer was killed mid-write), and there are at most MAX_UNREADABLE of them;
 // - the lcov file holds at least one `SF:` record and every record ends with `end_of_record`.
 // Any other reason (a profile format version mismatch, an unknown encoding, ...) fails.
 // usage: node scripts/coverage-merge-check.mjs <report-stderr-file> <lcov-file>
@@ -15,15 +20,33 @@ export const MAX_UNREADABLE = 1;
 export const UNREADABLE_REASONS = ['invalid instrumentation profile data (file header is corrupt)'];
 
 const WARNING = /^warning: (.+\.profraw): (.*)$/;
+/** A cleaned line that is a diagnostic (closed list of the two forms; see the header). */
+const DIAGNOSTIC = /^\s*(warning|error)\s*:|\.prof(raw|data)\b/i;
+/** ANSI escape sequences: CSI (`ESC [ … final`), OSC (`ESC ] … BEL` or `ESC ] … ESC \`), and any other `ESC <char>`. */
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[\s\S]?/g;
+
+/** `line` with its ANSI escape sequences and CR characters removed. */
+export function cleanLine(line) {
+  return line.replace(ANSI, '').replace(/\r/g, '');
+}
+
+/** `{ warnings: [{ file, reason }], unparsed: [line] }`: the parsed `.profraw` warnings of
+ * llvm-profdata in `stderr`, and the cleaned diagnostic lines that are not of that shape. */
+export function classify(stderr) {
+  const warnings = [];
+  const unparsed = [];
+  for (const raw of stderr.split('\n')) {
+    const line = cleanLine(raw);
+    const m = WARNING.exec(line);
+    if (m) warnings.push({ file: m[1], reason: m[2] });
+    else if (DIAGNOSTIC.test(line)) unparsed.push(line);
+  }
+  return { warnings, unparsed };
+}
 
 /** The `.profraw` warnings of llvm-profdata in `stderr`: `[{ file, reason }]`. */
 export function profileWarnings(stderr) {
-  const out = [];
-  for (const line of stderr.split('\n')) {
-    const m = WARNING.exec(line);
-    if (m) out.push({ file: m[1], reason: m[2] });
-  }
-  return out;
+  return classify(stderr).warnings;
 }
 
 /** The problems of an lcov text (empty list: well formed with at least one record). */
@@ -38,9 +61,11 @@ export function lcovProblems(lcov) {
 
 /** `{ ok, lines }`: the verdict and the lines to print. */
 export function check(stderr, lcov) {
-  const warnings = profileWarnings(stderr);
+  const { warnings, unparsed } = classify(stderr);
   const lines = [];
   let ok = true;
+  for (const l of unparsed) lines.push(`coverage: a diagnostic line that is not a partial-profile warning: ${JSON.stringify(l)}`);
+  if (unparsed.length > 0) ok = false;
   const refused = warnings.filter((w) => !UNREADABLE_REASONS.includes(w.reason));
   for (const w of refused) lines.push(`coverage: ${w.file}: ${w.reason} (not a partial profile)`);
   if (refused.length > 0) ok = false;

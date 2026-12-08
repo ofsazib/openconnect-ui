@@ -61,17 +61,19 @@ Before you write code, read:
 
 ## Coverage in CI
 
-The `coverage` job of `.github/workflows/check.yml` runs the suite under cargo llvm-cov and
+The `coverage` job of `.github/workflows/check.yml` runs on pull requests and pushes to `dev`
+(never on a push to `main`: `main` is covered by the `dev` → `main` pull request's run, and the
+CI and coverage badges show `dev`). It runs the suite under cargo llvm-cov and
 uploads the lcov report to Codecov without a token. A failed upload does not fail the job
 (`fail_ci_if_error: false`), and the job is separate from the `app` job that runs `make check`,
 which doesn't depend on it; a failing test still fails it. The job merges the coverage profiles with
 `--failure-mode all` and then `scripts/coverage-merge-check.mjs` checks the result: one partial
 profile (a file whose header is corrupt, left by a process killed while it wrote it) is skipped
-and named in the log; a second one, any other unreadable profile or an empty lcov report fails the
-job. The badge is a
+and named in the log; a second one, any other unreadable profile, any other `warning:` or `error:`
+line of the merge, or an empty lcov report fails the job. The badge is a
 lower bound of what is tested: `platform/` (the macOS adapters) and `main.rs` are left out of the
 count, as in `make check`; doctests are not counted; the privileged Helper end-to-end test
-(`make it`) and paths that need a real menu bar do not run in CI. Uploads from `dev`, `main` and
+(`make it`) and paths that need a real menu bar do not run in CI. Uploads from `dev` and
 branches of this repository are accepted only while the Codecov setting Global Upload Token is
 "Not required"; otherwise only uploads from forks land and the badge shows unknown.
 

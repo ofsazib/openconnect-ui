@@ -49,11 +49,18 @@
 // TOKEN_SITES; a top-level `permissions` mapping;
 // every value under any `permissions` key `read` or `none`; triggers only from OTHER_TRIGGERS (so
 // no pull_request_target, workflow_run, schedule…); every step `uses` an action of OTHER_ACTIONS
-// (actions/checkout) pinned to a 40-hex commit and no job-level `uses`, so no workflow but
-// release.yml's `build` job can write a cache the release build restores (task 034.04). The one
-// exception (task 047, G1): check.yml must have job `coverage`, and that job must deep-equal
-// COVERAGE (its one codecov/codecov-action step pinned to a commit, tokenless, contents: read,
-// fail_ci_if_error false; no needs, env or continue-on-error); the first differing path is reported.
+// (actions/checkout) pinned to a 40-hex commit and no job-level `uses`, so no step outside
+// release.yml's `build` job declares a cache action (task 034.04). What the commands of a `run`
+// step, or the code an action downloads at run time, do is not checked here. The one exception
+// (task 047, G1): check.yml must have job `coverage`, and that job must deep-equal COVERAGE (its
+// one codecov/codecov-action step pinned to a commit, tokenless, contents: read, fail_ci_if_error
+// false, `if` CHECK_IF; no needs, env or continue-on-error); the first differing path is reported.
+// check.yml's `on` must deep-equal CHECK_ON (workflow_dispatch, pull_request, and push with exactly
+// branches [dev]: no main, no tags, no branches-ignore or other filter, no other trigger), and every
+// check.yml job's `if` must be exactly CHECK_IF (a pull_request run, or a run on refs/heads/dev or a
+// refs/heads/task/ branch), so no check.yml job runs on refs/heads/main or a tag, the only refs a
+// tag run of release.yml restores caches from (GitHub: its own ref and the default branch, main).
+// That holds for check.yml only; another workflow file may still run on main (OTHER_TRIGGERS).
 // Prints `workflow-lint: <n> files ok`; else one `workflow-lint: <file>: <path>: <what>` line per
 // problem. Exit: 0 ok; 1 any problem (an unparsable file included); 2 usage.
 import { execFileSync } from 'node:child_process';
@@ -132,6 +139,10 @@ const FUNCTIONS = ['always', 'success', 'failure', 'cancelled', 'contains', 'sta
 const LITERALS = ['true', 'false', 'null'];
 const OPERATORS = ['==', '!=', '<=', '>=', '&&', '||', '<', '>', '!', '.', '(', ')', ','];
 const OTHER_TRIGGERS = ['workflow_dispatch', 'pull_request', 'push'];
+/** check.yml's triggers, parsed (task 047, G1 round 2): exactly these; no push to main, no tags. */
+const CHECK_ON = { workflow_dispatch: null, pull_request: null, push: { branches: ['dev'] } };
+/** The `if` of every check.yml job (task 047, G1 round 2): a dispatch runs only on dev or a task branch. */
+const CHECK_IF = "github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/task/')";
 /** GitHub-hosted macOS images a release job may run on (closed list; actions/runner-images README), oldest first within each arch. */
 const RUNNERS = [
   ['macos-15', 'arm64'],
@@ -162,9 +173,10 @@ const DRIFT = {
  * check.yml's job coverage, parsed (task 047, guard G1): the whole job must equal this object. It
  * holds the one action outside release.yml other than actions/checkout: codecov/codecov-action
  * pinned to the v7.1.1 commit, tokenless (no token, no use_oidc, no env), contents: read, and
- * fail_ci_if_error false, so a failed upload never fails the job.
+ * fail_ci_if_error false, so a failed upload never fails the job; its `if` is CHECK_IF.
  */
 const COVERAGE = {
+  if: CHECK_IF,
   'runs-on': 'macos-latest',
   'timeout-minutes': 45,
   permissions: { contents: 'read' },
@@ -518,13 +530,22 @@ function checkOther(file, doc) {
   for (const t of triggers) if (!OTHER_TRIGGERS.includes(t)) say(file, keyPath('on', String(t)), 'trigger not allowed');
   for (const k of Object.keys(doc)) if (!TOP_KEYS.includes(k)) say(file, keyPath('', k), 'unknown top-level key');
   const jobs = isMap(doc.jobs) ? doc.jobs : {};
-  if (file === 'check.yml' && !Object.hasOwn(jobs, 'coverage')) say(file, 'jobs.coverage', 'the coverage job is missing');
+  if (file === 'check.yml') {
+    // G1 round 2 (task 047): the trigger set is exactly CHECK_ON; any other shape is refused.
+    const d = firstDiff(on, CHECK_ON, 'on');
+    if (d) say(file, d, 'check.yml triggers must equal the lint\'s CHECK_ON (workflow_dispatch, pull_request, push to branches [dev] only: no main, tags or other filter)');
+    if (!Object.hasOwn(jobs, 'coverage')) say(file, 'jobs.coverage', 'the coverage job is missing');
+  }
   for (const [name, job] of Object.entries(jobs)) {
     const p = keyPath('jobs', name);
+    if (file === 'check.yml' && name !== 'coverage' && !(isMap(job) && job.if === CHECK_IF)) {
+      // G1 round 2: every check.yml job carries exactly CHECK_IF (coverage through COVERAGE).
+      say(file, `${p}.if`, `must be exactly ${CHECK_IF}`);
+    }
     if (file === 'check.yml' && name === 'coverage') {
       // G1 (task 047): the job equals COVERAGE exactly; its steps skip the OTHER_ACTIONS check below.
       const d = firstDiff(job, COVERAGE, p);
-      if (d) say(file, d, "the coverage job must equal the lint's COVERAGE (codecov/codecov-action at its pinned commit, tokenless, contents: read, fail_ci_if_error false, no needs, env or continue-on-error)");
+      if (d) say(file, d, "the coverage job must equal the lint's COVERAGE (codecov/codecov-action at its pinned commit, tokenless, contents: read, fail_ci_if_error false, if CHECK_IF, no needs, env or continue-on-error)");
       continue;
     }
     if (!isMap(job)) continue;
