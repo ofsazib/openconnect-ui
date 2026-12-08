@@ -97,9 +97,7 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   DSL calls with literal arguments (`scripts/release/cask-source-check.rb`; no `caveats`, no Ruby
   outside the `cask` block, no `depends_on cask:`), and Homebrew's JSON form of it holds exactly
   the app, the postflight block, the uninstall directives and the zap with pinned values
-  (`scripts/release/cask-sudo-check.mjs`). Not covered: a Homebrew change to what an allowed call
-  does with its pinned value, a Ruby other than Homebrew's parsing the file differently from
-  Prism, and a user editing their local tap (they already have sudo).
+  (`scripts/release/cask-sudo-check.mjs`). Not covered: the values neither check pins (arch, version, sha256 including :no_check, url, name, desc, homepage, livecheck), so a template edit can point the cask at another zip whose install.sh the postflight runs as root (held only by release-cask.test.mjs's golden casks and review); a Homebrew change to what an allowed call does with its pinned value; a Ruby other than Homebrew's parsing the file differently from Prism; and a user editing their local tap (they already have sudo).
 - SSO login URL (task 020): during a sign-in the gateway picks the URL openconnect passes to
   `/usr/bin/open`, so it could open any scheme `open` accepts (`file://`, app URL schemes,
   `https` to any host). Accepted because a sign-in starts only after the Server fingerprint is
