@@ -27,4 +27,6 @@ libraries loaded as root), Sparkle (every update would hit Gatekeeper again).
 - Spec amendment A2; 029, 031 and 034 rewritten, 035 cancelled. A team id stays empty, so 030's
   code-signing half and 030.01's peer requirement stay off; the UID checks remain.
 - 021's `SMAppService.mainApp` launch-at-login may refuse an ad-hoc app: checked in the local test.
+- Amended by spec A7 (task 048): the cask's `postflight_steps` installs the Helper under sudo; the
+  app's administrator prompt is the fallback.
 - **Revisit trigger:** a Developer ID becomes available.

@@ -107,7 +107,9 @@ binary, never the UI app:
 - The helper is a LaunchDaemon the app installs, updates and removes through the macOS
   administrator prompt (`/usr/bin/osascript -e 'do shell script … with administrator privileges'`
   running the bundled `Contents/Resources/helper/install.sh <uid>` / `uninstall.sh`, which exec
-  the bundled copy of `packaging/helper-install.sh`; task 029, ADR 0013); `make helper-install`
+  the bundled copy of `packaging/helper-install.sh`; task 029, ADR 0013; the Homebrew cask's
+  `postflight_steps` runs the same `install.sh` with no argument under sudo, which takes the uid
+  from `SUDO_UID`, task 048, spec A7); `make helper-install`
   runs the same script with sudo. It never shows UI and never reads the Keychain — the app
   sends it only what one operation needs. Settings → General → `Uninstall OpenConnect UI…` (task
   029.01) runs the same `uninstall.sh`, then (after the event loop and every worker have ended)

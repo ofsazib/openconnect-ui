@@ -21,16 +21,21 @@ the minimum macOS for each architecture: the app's own binaries run on macOS 13,
 openconnect needs what its build runner had (expected macOS 15 on both;
 the release build sets the actual values; spec A4).
 
-- **First launch:** the app asks for the administrator password to install its Helper (see _Install
-  the Helper from the app_ below).
+- **Install:** `brew install` asks for your password once (sudo) and installs the Helper,
+  printing `OpenConnect UI: Helper installed.`; if sudo fails (no terminal, or three wrong
+  passwords) or the install step fails, it prints `OpenConnect UI: Helper not installed; the app
+  will ask for your administrator password at next launch.` and the app asks at first launch (see
+  _Install the Helper from the app_ below). An account without sudo rights can't install the
+  cask; use the zip.
 - **Open at login:** turn it on in Settings → General once the app is in /Applications (Homebrew
   installs it there) or ~/Applications; from any other folder the switch can't be turned on and the row says to move the app first. If
   the row says _Needs approval_, allow OpenConnect UI under System Settings > General > Login Items
   (the row's `Open Login Items…` button opens it).
-- **Upgrade:** `brew upgrade` quits the app and runs the uninstall below, so the Helper is removed
-  together with the kill switch's pf rules and state file; until the upgraded app reinstalls the
-  Helper (one administrator prompt at its next launch), traffic is not blocked outside the Tunnel and
-  a Tunnel that was up has stopped.
+- **Upgrade:** `brew upgrade` quits the app and runs the uninstall below, so the old Helper is
+  removed together with the kill switch's pf rules and state file, then installs the new Helper
+  (one sudo prompt); a Tunnel that was up has stopped, and between the two steps traffic is not
+  blocked outside the Tunnel. A `brew upgrade` with no terminal stops at the uninstall step and
+  Homebrew rolls the upgrade back.
 - **Uninstall:** `brew uninstall --cask` quits the app, removes the Helper job, runs the app's
   `Contents/Resources/helper/uninstall.sh` as root (the Helper, its LaunchDaemon plist, the
   openconnect copy, the kill switch's pf anchor rules and state file, and the installing app's
@@ -107,7 +112,8 @@ installed, while the installed one's version differs from the app's, and while a
 or removal runs. `Install Helper…` shows the macOS administrator prompt ("OpenConnect UI
 needs to install its Helper. Updating stops a VPN connection that is up."; Touch ID where macOS
 offers it in that dialog) and runs the app's
-`Contents/Resources/helper/install.sh <your uid>` as root, which installs the files listed below
+`Contents/Resources/helper/install.sh <your uid>` as root (with the Homebrew cask this prompt
+appears only when the cask's install step failed), which installs the files listed below
 (the Helper from `Contents/MacOS/helper`, the openconnect copy from `Contents/Helpers/openconnect`,
 the plist with `--allowed-uid <your uid>`) and starts the job. The install copies these files out of
 the app, so it works from a DMG-mounted or translocated app too. A Helper of another version
