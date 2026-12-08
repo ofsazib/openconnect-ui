@@ -15,7 +15,7 @@
 // Exit: 0 printed; 1 a malformed or unreadable versions file; 2 usage.
 import { readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseVersion } from './lib/semver.mjs';
 
 /** The tools of each job, as [tool, tools.versions key] (closed list). */
@@ -38,33 +38,38 @@ function die(code, message) {
   process.exit(code);
 }
 
-const args = process.argv.slice(2);
-if (args.length < 1 || args.length > 2 || !Object.hasOwn(JOBS, args[0])) {
-  die(2, 'usage: node scripts/ci-tools.mjs app|coverage [<versions file>]');
-}
-const file = args[1] ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'tools.versions');
-let text;
-try {
-  text = readFileSync(file, 'utf8');
-} catch (e) {
-  die(1, `ci-tools: cannot read ${file}: ${e.code ?? e.message}`);
+/** Prints the tool list of `args[0]` (exits on any refusal). */
+function main(args) {
+  if (args.length < 1 || args.length > 2 || !Object.hasOwn(JOBS, args[0])) {
+    die(2, 'usage: node scripts/ci-tools.mjs app|coverage [<versions file>]');
+  }
+  const file = args[1] ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'tools.versions');
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (e) {
+    die(1, `ci-tools: cannot read ${file}: ${e.code ?? e.message}`);
+  }
+
+  const values = new Map();
+  const lines = text.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  lines.forEach((line, i) => {
+    if (line === '' || line.startsWith('#')) return;
+    const m = LINE.exec(line);
+    if (!m) die(1, `ci-tools: ${basename(file)}:${i + 1}: not KEY=VALUE`);
+    if (values.has(m[1])) die(1, `ci-tools: ${basename(file)}:${i + 1}: ${m[1]} is set twice`);
+    values.set(m[1], m[2]);
+  });
+
+  const out = JOBS[args[0]].map(([tool, key]) => {
+    if (!values.has(key)) die(1, `ci-tools: ${key} is missing`);
+    const v = values.get(key);
+    if (!parseVersion(v)) die(1, `ci-tools: ${key} '${v}' is not X.Y.Z`);
+    return `${tool}@${v}`;
+  });
+  process.stdout.write(`tools=${out.join(',')}\n`);
 }
 
-const values = new Map();
-const lines = text.split('\n');
-if (lines.at(-1) === '') lines.pop();
-lines.forEach((line, i) => {
-  if (line === '' || line.startsWith('#')) return;
-  const m = LINE.exec(line);
-  if (!m) die(1, `ci-tools: ${basename(file)}:${i + 1}: not KEY=VALUE`);
-  if (values.has(m[1])) die(1, `ci-tools: ${basename(file)}:${i + 1}: ${m[1]} is set twice`);
-  values.set(m[1], m[2]);
-});
-
-const out = JOBS[args[0]].map(([tool, key]) => {
-  if (!values.has(key)) die(1, `ci-tools: ${key} is missing`);
-  const v = values.get(key);
-  if (!parseVersion(v)) die(1, `ci-tools: ${key} '${v}' is not X.Y.Z`);
-  return `${tool}@${v}`;
-});
-process.stdout.write(`tools=${out.join(',')}\n`);
+// Runs only as a script: importing the module (scripts/tests/app-related.test.mjs) runs nothing.
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) main(process.argv.slice(2));
