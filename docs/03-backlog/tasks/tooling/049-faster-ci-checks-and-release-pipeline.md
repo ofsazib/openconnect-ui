@@ -7,7 +7,8 @@ status: In Progress
 epic: "none — CI and release tooling"
 parent: ""
 depends_on: []
-spec_refs: [§Non-functional (Packaging), app.md _Packaging and release_, docs/release.md]
+spec_refs:
+  [§Non-functional (Packaging), app.md _Packaging and release_, docs/release.md]
 adr_refs: [ADR 0013, ADR 0019]
 fr_refs: [NFR-PKG-001]
 security_sensitive: true # changes release.yml (the job chain that holds TAP_TOKEN) and adds third-party actions to CI
@@ -31,10 +32,10 @@ PR checks finish well inside their limit and a release take about 30–40 minute
 ## 2. Scope
 
 1. **Prebuilt host tools in CI.** `check.yml` (both jobs) installs cargo-nextest, cargo-llvm-cov,
-   cargo-audit, cargo-deny (and bacon only where a job uses it) at the exact versions the Makefile
-   pins, as prebuilt binaries — `taiki-e/install-action` pinned to a full commit SHA, or a
+   cargo-audit, cargo-deny (and bacon only where a job uses it) at the exact versions `tools.versions`
+   pins (included by the Makefile), as prebuilt binaries — `taiki-e/install-action` pinned to a full commit SHA, or a
    `~/.cargo/bin` cache keyed by the pinned versions (implementer's choice). `make host-tools` stays
-   as the local path; the versions have one source (the Makefile), checked by a test.
+   as the local path; the versions have one source (`tools.versions`, which the Makefile includes), checked by a test.
 2. **Rust build cache in `check.yml`.** `Swatinem/rust-cache` (the same pinned SHA `release.yml`
    uses) in `app` and `coverage`, keyed so the two jobs don't evict each other. PR runs restore
    from `dev`'s scope; `dev` pushes save.
@@ -45,7 +46,7 @@ PR checks finish well inside their limit and a release take about 30–40 minute
    SHA; `scripts/release/workflow-lint.mjs` pins move with them. No "Node.js 20 is deprecated"
    annotation in a check or release dry run.
 5. **Intel keg cache kept warm.** The Homebrew keg cache (and Rust cache) in `main`'s scope must
-   survive between releases (GitHub evicts after 7 days unused): a weekly scheduled run that
+   survive between releases (GitHub evicts after 7 days unused): a scheduled run (at least weekly; task 049: Monday and Thursday, so no cache goes 7 days unused) that
    restores them in `main`'s scope without publishing anything (e.g. a schedule on the release
    dry run, or a dedicated read-only job). It never reaches `cask`, `publish`, `install-test` or
    `tap`. workflow-lint is extended for it.
@@ -81,7 +82,7 @@ PR checks finish well inside their limit and a release take about 30–40 minute
 - (NFR-PKG-001) On a PR with a warm cache, `app` and `coverage` pass; with a cold cache they pass
   inside their limit (times in the PR).
 - (NFR-PKG-001) `check.yml` runs no `cargo install`; the tool versions it installs equal the
-  Makefile pins (test in `scripts/release/*.test.mjs` or workflow-lint).
+  `tools.versions` pins (test in `scripts/release/*.test.mjs` or workflow-lint).
 - (NFR-PKG-001) No Node 20 deprecation annotation in a check run or a release dry run.
 - (NFR-PKG-001) The scheduled keep-warm run restores the keg and Rust caches in `main`'s scope and
   cannot reach `cask`, `publish`, `install-test` or `tap` (workflow-lint refuses it).
@@ -143,7 +144,7 @@ PR checks finish well inside their limit and a release take about 30–40 minute
 ### Desktop
 
 - [ ] workflow-lint tests for pins, allow-list, permissions, schedule reach, cache scope.
-- [ ] Test: check.yml tool versions == Makefile pins.
+- [ ] Test: check.yml tool versions == `tools.versions` pins.
 - [ ] bump-version test covers `crates/it/Cargo.lock`.
 - [ ] CI evidence in the PR: warm and cold `app`/`coverage` times; a dry-run link without Node 20
       annotations.
