@@ -3,7 +3,7 @@ task: "048"
 title: "[Desktop] Homebrew cask installs the Helper on install and upgrade"
 type: Story
 priority: P2
-status: In Progress
+status: Changes Requested
 epic: "none — distribution follow-up (FR-UPD-001)"
 parent: ""
 depends_on: []
@@ -95,7 +95,7 @@ at next launch.` and the install still succeeds.
   install.sh checks run as today.
 - Old Helper still present at postflight (uninstall failed): install.sh replaces it (existing
   install path is idempotent — verify).
-- Known limits: the Tunnel up before an upgrade drops; a `brew upgrade` with no TTY fails at the old cask's uninstall step and is rolled back; a user without sudo rights can't `brew install` the cask (zip install still works).
+- Known limits: the Tunnel up before an upgrade drops; a `brew upgrade` with no TTY fails at the old cask's uninstall step and is rolled back; a user without sudo rights can't `brew install` the cask (zip install still works). Accepted at review r1: a process running as the same user can swap the bundle's install.sh before the cask's sudo step runs (same trust as the app's administrator-prompt path); with `HOMEBREW_SUDO_THROUGH_SUDO_USER` the Helper allows the uid of whoever calls the inner sudo (read in source, not run).
 
 ## 8b. Hostile shapes
 

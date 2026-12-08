@@ -16,6 +16,9 @@ task: 048 · branch: task/048-homebrew-cask-installs-the-helper-on-install-and-u
 | 2026-12-08 11:13 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL (fixes stated, build) | —        | 048-log-rev-r1-plan2.md | c19d78f6 | F4 normal: whole-cask check misses sudo-less root directives (delete/kext/pkgutil/launchctl/rmdir/trash) and variations.* artifacts; F1–F3, N1, N2, rulings OK; workflow edit in scope |
 | 2026-12-08 11:29 | 2    | task-implementer (Opus, build, resumed) | green                                   | 16m      | 048-log-imp-r1.md       | 5b0196ba | plan fix F4 (7f2eb4fb) then build                                                                                                                                                      |
 | 2026-12-08 11:29 | 4    | orchestrator                            | stale check: continue                   | —        | —                       | 5b0196ba | origin/dev not moved                                                                                                                                                                   |
+| 2026-12-08 11:42 | 4    | task-reviewer (Opus, normal)            | FAIL                                    | 12m      | 048-log-rev-r1.md       | f2e93dd0 | F4 verified fixed; F5 G1 misses root actions absent from brew JSON (caveats system_command sudo, top-level Ruby, depends_on cask)                                                      |
+| 2026-12-08 11:42 | 4    | task-reviewer (Opus, security)          | FAIL                                    | 6m       | 048-log-rev-r1-sec.md   | f2e93dd0 | F1 zap script executable/args unpinned; depends_on never read (guard bypass)                                                                                                           |
+| 2026-12-08 11:42 | 5    | orchestrator                            | status Changes Requested                | —        | —                       | —        | round 2: full, approach: change                                                                                                                                                        |
 
 ## Decisions
 
@@ -30,6 +33,15 @@ task: 048 · branch: task/048-homebrew-cask-installs-the-helper-on-install-and-u
 - 2026-12-08 11:10 — applied plan D11 to task doc §13 Desktop lines 1 and 3 (wording, follows C1/C7 rulings). Plan fix adds a workflow edit (release.yml AC 3 step) — left for the plan re-check to judge scope.
 - 2026-12-08 11:13 — second plan-review FAIL: F4 has a stated fix (exact uninstall/zap directive allow-lists, walk variations.*.artifacts, exact uninstall.sh path, T16 red rows, G1/K9/Siblings text) and needs no decision (no spec, Section 7 or other-task change) → no escalation, no third plan review; implementer resumed with plan review: fix 048-log-rev-r1-plan2.md, then build; round-1 code review checks F4 by id.
 - 2026-12-08 11:13 — notes N4 (spec table reformat only), N5 (marker written by unprivileged parent), N6 (§8b allow-list narrower than G1, not false): accept — informational, nothing false.
+- 2026-12-08 11:42 — round 2 size full: the findings are guard bypasses (cask-sudo-check G1, security check k), not small.
+- 2026-12-08 11:42 — approach: change — first bypass of the G1 guard at code review and the same class as plan-review F1/F4 (allow-list over Homebrew's derived JSON that drops root-capable inputs). The implementer picks safe-by-construction or a closed list plus stated limits; for this security guard a closed list also writes the remaining risk into the task doc and the PR's human-review section.
+- 2026-12-08 11:42 — fresh implementer (Opus, fix): same class as earlier findings, and the previous implementer's context passed 150k tokens (235,793).
+- 2026-12-08 11:42 — note N7 (one sudo ticket on upgrade, H2 confirms): accept — hand check covers it.
+- 2026-12-08 11:42 — note N8 (make security-db fails on crates/it/Cargo.lock with --locked, a dev problem): defer — needs a task (reported at hand-off).
+- 2026-12-08 11:42 — note N9 (prettier re-padded spec tables): accept — formatting only.
+- 2026-12-08 11:42 — note N10 (valid_uid accepts 4294967294): accept — helper-install.sh unchanged by this task.
+- 2026-12-08 11:42 — security notes (same-user swap of install.sh before the sudo step; HOMEBREW_SUDO_THROUGH_SUDO_USER uid): accept — same trust as the app's admin-prompt path / read in source; written to task doc §8 Known limits and go in the PR's human-review section.
+- 2026-12-08 11:42 — side effect: the round-1 normal reviewer's `brew uninstall --cask` of its scratch cask auto-removed unrelated formulae on the host (onnx, onnxruntime, protobuf, re2, possibly more); reported to the human. Fix prompts tell agents to set HOMEBREW_NO_AUTOREMOVE=1 for any brew uninstall.
 
 ## Related logs
 
@@ -38,3 +50,5 @@ task: 048 · branch: task/048-homebrew-cask-installs-the-helper-on-install-and-u
 - 048-log-rev-r1-plan.md
 - 048-log-rev-r1-plan2.md
 - 048-log-imp-r1.md
+- 048-log-rev-r1.md
+- 048-log-rev-r1-sec.md
