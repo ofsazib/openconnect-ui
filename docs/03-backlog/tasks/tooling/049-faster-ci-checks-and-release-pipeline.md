@@ -97,6 +97,12 @@ PR checks finish well inside their limit and a release take about 30–40 minute
   unpinned version).
 - Known limits: GitHub runner speed varies; the limits keep ≥ 30 % headroom over the measured
   cold time.
+- Known limit (review r1, concurrency): the scheduled run shares the `release-refs/heads/main`
+  concurrency group, so it can replace a pending main push run and with it that commit's pre-tag
+  `dry-install-test`; docs/release.md step 4 then dispatches the dry run on `main` before tagging.
+- Known limit (plan KL 11, secret): the `tap` job's `TAP_TOKEN` checkout on actions/checkout
+  v7.0.1 and its `git push` are first exercised on the next `v*` tag; no dry, main or scheduled
+  run reaches `tap`.
 
 ## 8b. Hostile shapes
 

@@ -19,6 +19,7 @@ task: 049 · branch: task/049-faster-ci-checks-and-release-pipeline · security_
 | 2026-12-08 23:46 | 4    | task-reviewer (Opus, security)          | FAIL                        | 6m       | 049-log-rev-r1-sec.md   | 209c68d7 | F1 = normal F2 (refusal message); every other probe held                                                                                                                                                              |
 | 2026-12-08 23:46 | 5    | orchestrator                            | status Changes Requested    | —        | 049-log-proc-r1.md      | —        | round 2: full, approach: change                                                                                                                                                                                       |
 | 2026-12-08 23:46 | 2    | orchestrator                            | status In Progress          | —        | —                       | —        | round 2; pre-review: continue                                                                                                                                                                                         |
+| 2026-12-08 23:57 | 2    | task-implementer (Opus, fix, fresh)     | green                       | 11m      | 049-log-imp-r2.md       | 4f083e6a | F1 realpath + closed start kinds (approach change), F2 ON_RULE from ON, F3 nextest override, release.md step 4                                                                                                        |
 
 ## Decisions
 
@@ -43,6 +44,7 @@ task: 049 · branch: task/049-faster-ci-checks-and-release-pipeline · security_
 - 2026-12-08 23:46 — review N3 accept: host-tools runs rustup toolchain install twice, harmless
 - 2026-12-08 23:46 — sec note (schedule shares the release-refs/heads/main concurrency group and can replace a pending main push run, cancelling its pre-tag dry-install-test) — a wait: not accepted silently; round 2 adds to docs/release.md step 4 "if the main run was cancelled or replaced, dispatch the dry run on main" and to the task doc Known limits
 - 2026-12-08 23:46 — sec note (tap TAP_TOKEN checkout on v7.0.1 first used on the next tag) accept — plan Known limit 11; goes in the PR's human-review section
+- 2026-12-08 23:57 — task doc §8 Known limits: concurrency (sec note) and tap checkout (plan KL 11) added by the orchestrator
 
 ## Related logs
 
@@ -54,3 +56,4 @@ task: 049 · branch: task/049-faster-ci-checks-and-release-pipeline · security_
 - [049-log-rev-r1.md](049-log-rev-r1.md)
 - [049-log-rev-r1-sec.md](049-log-rev-r1-sec.md)
 - [049-log-proc-r1.md](049-log-proc-r1.md)
+- [049-log-imp-r2.md](049-log-imp-r2.md)
