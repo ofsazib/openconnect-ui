@@ -41,6 +41,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-08 09:34 | 2    | orchestrator | status In Progress (round 2, full) | | | | human ruling on F1: no push-to-main trigger |
 | 2026-12-08 11:25 | 2    | task-implementer (Opus, fix, fresh) | green | 111m (incl. CI waits) | 047-log-imp-r2.md | 63b8bc96 | F1 (a): check.yml on PR + push dev + dispatch, every job `if: CHECK_IF`; G1 refuses other triggers/ifs (22 + 16 refused rows); merge check refuses unparsed diagnostics (17 rows); run 47981587774 green on attempt 2 (attempt 1: app failed perf_idle CPU 0.60 % > 0.50 % under suite load) |
 | 2026-12-08 11:25 | 4    | orchestrator | merge-recheck --pre-review: continue | | | | reviewer spawned |
+| 2026-12-08 11:27 | 4    | orchestrator | pushed after network outage; merge-recheck --pre-review: continue | | | 53e12096 | round 2 reviewer spawned (fresh, normal) |
 
 ## Decisions
 
