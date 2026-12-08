@@ -203,14 +203,21 @@ fn pid(n: usize) -> ProfileId {
 }
 
 fn profiles() -> Vec<Profile> {
-    [("Work", "vpn.example.com"), ("Home", "vpn.home.example")]
-        .iter()
+    profiles_of(&[
+        ("Work", "vpn.example.com", "alice"),
+        ("Home", "vpn.home.example", "alice"),
+    ])
+}
+
+/// One Profile per `(name, server, username)` row, ids `pid(0)`, `pid(1)`, … in row order.
+pub fn profiles_of(rows: &[(&str, &str, &str)]) -> Vec<Profile> {
+    rows.iter()
         .enumerate()
-        .map(|(i, (name, server))| {
+        .map(|(i, (name, server, user))| {
             let fields = ProfileFields::parse(&ProfileInput {
                 name: (*name).into(),
                 server_url: (*server).into(),
-                username: "alice".into(),
+                username: (*user).into(),
                 reconnect_timeout_secs: Some(300),
                 ..ProfileInput::default()
             })
@@ -220,10 +227,15 @@ fn profiles() -> Vec<Profile> {
         .collect()
 }
 
-/// The menu model with both Profiles, `Work` connected.
+/// The menu model over both Profiles, `Work` connected.
 fn connected_menu() -> (UiModel, Instant) {
+    connected_menu_of(&profiles())
+}
+
+/// The menu model over `list`, its first Profile connected.
+fn connected_menu_of(list: &[Profile]) -> (UiModel, Instant) {
     let t = Instant::now();
-    let entries = profiles()
+    let entries = list
         .iter()
         .map(|p| ProfileEntry {
             id: p.id(),
@@ -245,10 +257,11 @@ fn connected_menu() -> (UiModel, Instant) {
     (m, t)
 }
 
-/// The Settings state over both Profiles, `Work` selected with a stored password and TOTP
-/// secret, on `tab`.
-pub fn settings_state(tab: SettingsTab) -> SettingsState {
-    let list = profiles();
+/// The Settings state over `list` (ids `pid(0)`, … as [`profiles_of`] makes them): `pid(1)`
+/// (when listed) has nothing stored; `pid(0)` is selected with a stored password and TOTP
+/// secret; on `tab`.
+pub fn settings_state_of(list: &[Profile], tab: SettingsTab) -> SettingsState {
+    let list = list.to_vec();
     let (mut s, _) = SettingsState::new(list.clone(), Some(pid(0)));
     let worker = |outcome| {
         SettingsMsg::Worker(JobResult {
@@ -276,16 +289,29 @@ pub fn settings_state(tab: SettingsTab) -> SettingsState {
     s
 }
 
-struct Win {
+/// The Settings harness state.
+pub struct Win {
     state: SettingsState,
     live: LiveCard,
 }
 
 fn settings_harness(tab: SettingsTab, appearance: Appearance) -> Harness<'static, Win> {
-    let (m, t) = connected_menu();
+    settings_harness_of(&profiles(), tab, appearance, 1.0)
+}
+
+/// The Settings window over `list` (its first Profile connected and selected) on `tab`, in
+/// `appearance`, at `ppp` pixels per point.
+pub fn settings_harness_of(
+    list: &[Profile],
+    tab: SettingsTab,
+    appearance: Appearance,
+    ppp: f32,
+) -> Harness<'static, Win> {
+    let (m, t) = connected_menu_of(list);
     let live = LiveCard::of(&m.view(t));
     let mut h = Harness::builder()
         .with_size(egui::vec2(settings_view::SIZE[0], settings_view::SIZE[1]))
+        .with_pixels_per_point(ppp)
         .with_context_setup(theme::install)
         .build_ui_state(
             |ui, w: &mut Win| {
@@ -294,7 +320,7 @@ fn settings_harness(tab: SettingsTab, appearance: Appearance) -> Harness<'static
                 let _ = settings_view::draw_window(ui, &view, w.state.edit(), Some(true), &live);
             },
             Win {
-                state: settings_state(tab),
+                state: settings_state_of(list, tab),
                 live,
             },
         );
@@ -304,19 +330,31 @@ fn settings_harness(tab: SettingsTab, appearance: Appearance) -> Harness<'static
     h
 }
 
-struct Pop {
+/// The popover harness state.
+pub struct Pop {
     model: PopoverModel,
 }
 
 fn popover_harness(appearance: Appearance) -> Harness<'static, Pop> {
-    let (mut m, t) = connected_menu();
+    popover_harness_of(&profiles(), appearance, 1.0)
+}
+
+/// The popover over `list` (its first Profile connected) in `appearance`, at `ppp` pixels per
+/// point.
+pub fn popover_harness_of(
+    list: &[Profile],
+    appearance: Appearance,
+    ppp: f32,
+) -> Harness<'static, Pop> {
+    let (mut m, t) = connected_menu_of(list);
     // Task 045.01: the rows' second lines and the `Default` pill are in the frame.
-    m.set_profiles(profiles().iter().map(ProfileEntry::of).collect(), false);
+    m.set_profiles(list.iter().map(ProfileEntry::of).collect(), false);
     m.set_default(Some(pid(0)));
     let model = PopoverModel::of(&m.view(t));
     let height = model.height();
     let mut h = Harness::builder()
         .with_size(egui::vec2(ocui_core::popover::WIDTH, height))
+        .with_pixels_per_point(ppp)
         .with_context_setup(theme::install)
         .build_ui_state(
             |ui, s: &mut Pop| {

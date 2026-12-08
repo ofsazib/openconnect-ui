@@ -2182,6 +2182,68 @@ fn check_release_bundled_minos_against_the_plist() {
     );
 }
 
+/// KF-021 (task 047): lib.sh `flags_of` reads its input to the end, so a writer that, like
+/// `codesign -d`, writes its report line by line is never killed by SIGPIPE after the
+/// `CodeDirectory` line; `dmg.sh` runs `codesign -d … | flags_of` under pipefail, where that kill
+/// made a signed app read as "not signed". One row per writer shape: (name, writer, exit, stdout).
+#[test]
+fn flags_of_reads_the_whole_report() {
+    const CD: &str = "CodeDirectory v=20500 size=260 flags=0x10002(adhoc,runtime) hashes=2+3";
+    let rows: Vec<(&str, String, i32, &str)> = vec![
+        (
+            "one write",
+            format!("printf '%s\\n' 'Executable=x' '{CD}' 'Signature=adhoc'"),
+            0,
+            "0x10002\n",
+        ),
+        (
+            "lines after the CodeDirectory line written later (codesign's shape)",
+            format!(
+                "echo '{CD}'; sleep 0.3; echo 'Signature=adhoc'; echo 'TeamIdentifier=not set'"
+            ),
+            0,
+            "0x10002\n",
+        ),
+        (
+            "two CodeDirectory lines: the first one's flags",
+            format!("echo '{CD}'; sleep 0.3; echo 'CodeDirectory v=1 flags=0x2(adhoc)'"),
+            0,
+            "0x10002\n",
+        ),
+        (
+            "no CodeDirectory line",
+            "echo 'Signature=adhoc'; sleep 0.3; echo 'TeamIdentifier=not set'".to_owned(),
+            1,
+            "",
+        ),
+        (
+            "a CodeDirectory line without flags",
+            "echo 'CodeDirectory v=20500 size=260'; sleep 0.3; echo 'Signature=adhoc'".to_owned(),
+            1,
+            "",
+        ),
+    ];
+    for (name, writer, code, stdout) in rows {
+        let out = Command::new("/bin/bash")
+            .arg("-c")
+            .arg(format!(
+                r#"set -o pipefail; . "$1/packaging/lib.sh"; {{ {writer}; }} | flags_of"#
+            ))
+            .arg("bash")
+            .arg(repo())
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(text(&out.stdout), stdout, "{name}");
+    }
+}
+
 /// `bash -c '. packaging/lib.sh; required_min_macos <app>'` with `PATH` = `path_prefix` + the
 /// system's.
 fn required_min_macos(app: &Path, path_prefix: Option<&Path>) -> Output {
