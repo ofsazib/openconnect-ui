@@ -4,13 +4,15 @@ task: 049 · branch: task/049-faster-ci-checks-and-release-pipeline · security_
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                   | Result                      | Duration | Log                    | Commit   | Note                                                                                |
-| ---------------- | ---- | ------------------------------------- | --------------------------- | -------- | ---------------------- | -------- | ----------------------------------------------------------------------------------- |
-| 2026-12-08 21:58 | 0    | orchestrator                          | pre-flight OK               | —        | —                      | —        | fresh start; no PR; depends_on none; worktree task-049                              |
-| 2026-12-08 21:58 | 1    | orchestrator                          | status In Progress          | —        | —                      | —        | branch up to date with origin/dev                                                   |
-| 2026-12-08 22:09 | 2    | task-implementer (Opus, build, fresh) | plan                        | 10m      | 049-log-plan.md        | 2b4f9237 | rulings R1–R9 for plan review; R9 asks to dispatch check/release on the task branch |
-| 2026-12-08 22:14 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL           | 4m       | 049-log-rev-r1-plan.md | 2b4f9237 | F1 R6 can't measure cold > 60 min; F2 tap checkout v7 unchecked; F3–F6 wording      |
-| 2026-12-08 22:14 | 2    | orchestrator                          | plan review wording applied | —        | 049-log-rev-r1-plan.md | —        | F3 task doc §2.1/§2.5/§6/§13; F4–F6 plan Doc fixes and Known limits 9–10            |
+| When             | Step | Agent (model, mode)                     | Result                      | Duration | Log                     | Commit   | Note                                                                                |
+| ---------------- | ---- | --------------------------------------- | --------------------------- | -------- | ----------------------- | -------- | ----------------------------------------------------------------------------------- |
+| 2026-12-08 21:58 | 0    | orchestrator                            | pre-flight OK               | —        | —                       | —        | fresh start; no PR; depends_on none; worktree task-049                              |
+| 2026-12-08 21:58 | 1    | orchestrator                            | status In Progress          | —        | —                       | —        | branch up to date with origin/dev                                                   |
+| 2026-12-08 22:09 | 2    | task-implementer (Opus, build, fresh)   | plan                        | 10m      | 049-log-plan.md         | 2b4f9237 | rulings R1–R9 for plan review; R9 asks to dispatch check/release on the task branch |
+| 2026-12-08 22:14 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL           | 4m       | 049-log-rev-r1-plan.md  | 2b4f9237 | F1 R6 can't measure cold > 60 min; F2 tap checkout v7 unchecked; F3–F6 wording      |
+| 2026-12-08 22:14 | 2    | orchestrator                            | plan review wording applied | —        | 049-log-rev-r1-plan.md  | —        | F3 task doc §2.1/§2.5/§6/§13; F4–F6 plan Doc fixes and Known limits 9–10            |
+| 2026-12-08 22:15 | 2    | task-implementer (Opus, build, resumed) | plan                        | 1m       | 049-log-plan.md         | 6be8c30b | plan fix F1 (R6 outcomes a–e), F2 (R7 addendum, tap siblings, KL 11)                |
+| 2026-12-08 22:16 | 2    | task-reviewer (Opus, plan)              | plan review: PASS           | pending  | 049-log-rev-r1-plan2.md | 6be8c30b | F1–F6 closed                                                                        |
 
 ## Decisions
 
@@ -23,9 +25,11 @@ task: 049 · branch: task/049-faster-ci-checks-and-release-pipeline · security_
 - 2026-12-08 22:14 — N2 accept: a scheduled run can replace a pending main run in the release concurrency group; rare, and procedure step 4 waits for a green main run
 - 2026-12-08 22:14 — N3 accept: dispatching check.yml duplicates a PR run, but no PR exists before review, so the dispatch stays (one run)
 - 2026-12-08 22:14 — if the measured cold time is over 46 min the 60-min target is missed: escalate to the human (§3 sharding follow-up), per F1
+- 2026-12-08 22:16 — plan re-check note (tap checkout inputs pinned by lint; later edits need a lint edit) accept — intended
 
 ## Related logs
 
 - [049-log-usage.md](049-log-usage.md)
 - [049-log-plan.md](049-log-plan.md)
 - [049-log-rev-r1-plan.md](049-log-rev-r1-plan.md)
+- [049-log-rev-r1-plan2.md](049-log-rev-r1-plan2.md)
