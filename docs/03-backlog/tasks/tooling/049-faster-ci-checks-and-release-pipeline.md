@@ -3,7 +3,7 @@ task: "049"
 title: "[Desktop] Faster CI checks and release pipeline"
 type: Task
 priority: P1
-status: Ready
+status: In Progress
 epic: "none — CI and release tooling"
 parent: ""
 depends_on: []
