@@ -3,7 +3,7 @@ task: "048"
 title: "[Desktop] Homebrew cask installs the Helper on install and upgrade"
 type: Story
 priority: P2
-status: In Review
+status: Merged to dev
 epic: "none — distribution follow-up (FR-UPD-001)"
 parent: ""
 depends_on: []
