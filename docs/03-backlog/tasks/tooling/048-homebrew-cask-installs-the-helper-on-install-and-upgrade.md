@@ -157,9 +157,9 @@ at next launch.` and the install still succeeds.
 
 ### Desktop
 
-- [ ] `release-cask.test.mjs`: postflight present, sudo, must_succeed false, uid argument.
+- [ ] `release-cask.test.mjs`: postflight present, sudo, must_succeed false, no argument; `cask-sudo-check` on the rendered cask: the only sudo artifacts are postflight's install.sh and uninstall's uninstall.sh.
 - [ ] `brew style` / `brew audit --cask` on the rendered cask pass.
-- [ ] `release-install-test` passes non-interactively (fallback).
+- [ ] `release-install-test` passes in CI (passwordless sudo: Helper installed; fallback forced by a planted path).
 - [ ] Hand check on a Mac: install, upgrade, sudo refused (QA notes); output in the PR.
 
 ## 14. Spec Reference Summaries (Pre-fetched)
