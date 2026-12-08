@@ -70,24 +70,28 @@ test('an unchanged copy passes', () => {
   assert.equal(r.code, 0, r.err);
 });
 
+// Round 2 F2: the whole refusal line of a release.yml `on` other than the lint's ON; it names each
+// trigger ON holds, the Monday/Thursday schedule's cron included.
+const RELEASE_ON_LINE = 'workflow-lint: release.yml: on: the trigger must be exactly push of tags v* and of branch main, workflow_dispatch (no inputs) and the Monday/Thursday schedule cron "37 4 * * 1,4"\n';
+
 // [name, edit, stderr line fragment]: each → exit 1.
 const REFUSED = [
   // AC 6 / §8b: triggers.
-  ['pull_request', replaceOnce('"on":\n  push:\n', '"on":\n  pull_request:\n  push:\n'), 'release.yml: on: the trigger must be exactly push of tags v* and of branch main, and workflow_dispatch (no inputs)'],
-  ['pull_request_target', replaceOnce('"on":\n  push:\n', '"on":\n  pull_request_target:\n  push:\n'), 'release.yml: on: the trigger'],
+  ['pull_request', replaceOnce('"on":\n  push:\n', '"on":\n  pull_request:\n  push:\n'), RELEASE_ON_LINE],
+  ['pull_request_target', replaceOnce('"on":\n  push:\n', '"on":\n  pull_request_target:\n  push:\n'), RELEASE_ON_LINE],
   // Task 034.04: workflow_dispatch is required, without inputs.
-  ['workflow_dispatch removed', replaceOnce('  workflow_dispatch:\n', ''), 'release.yml: on: the trigger'],
-  ['workflow_dispatch with inputs', replaceOnce('  workflow_dispatch:\n', '  workflow_dispatch:\n    inputs:\n      ref:\n        type: string\n'), 'release.yml: on: the trigger'],
-  ['workflow_dispatch as {}', replaceOnce('  workflow_dispatch:\n', '  workflow_dispatch: {}\n'), 'release.yml: on: the trigger'],
-  ['workflow_run', replaceOnce('"on":\n  push:\n', '"on":\n  workflow_run:\n    workflows: [check]\n  push:\n'), 'release.yml: on: the trigger'],
-  ['schedule with another cron (task 049: the schedule is exactly the Mon/Thu one)', replaceOnce('    - cron: "37 4 * * 1,4"\n', '    - cron: "0 0 * * *"\n'), 'release.yml: on: the trigger'],
+  ['workflow_dispatch removed', replaceOnce('  workflow_dispatch:\n', ''), RELEASE_ON_LINE],
+  ['workflow_dispatch with inputs', replaceOnce('  workflow_dispatch:\n', '  workflow_dispatch:\n    inputs:\n      ref:\n        type: string\n'), RELEASE_ON_LINE],
+  ['workflow_dispatch as {}', replaceOnce('  workflow_dispatch:\n', '  workflow_dispatch: {}\n'), RELEASE_ON_LINE],
+  ['workflow_run', replaceOnce('"on":\n  push:\n', '"on":\n  workflow_run:\n    workflows: [check]\n  push:\n'), RELEASE_ON_LINE],
+  ['schedule with another cron (task 049: the schedule is exactly the Mon/Thu one)', replaceOnce('    - cron: "37 4 * * 1,4"\n', '    - cron: "0 0 * * *"\n'), RELEASE_ON_LINE],
   // Task 034.05 (W2): the push of main is exactly branches: ["main"].
-  ['push.branches main and dev', replaceOnce('    branches: ["main"]\n', '    branches: [main, dev]\n'), 'release.yml: on: the trigger'],
-  ['push.branches removed', replaceOnce('    branches: ["main"]\n', ''), 'release.yml: on: the trigger'],
-  ['push.branches-ignore', replaceOnce('    branches: ["main"]\n', '    branches: ["main"]\n    branches-ignore: [dev]\n'), 'release.yml: on: the trigger'],
-  ['push.branches a pattern', replaceOnce('    branches: ["main"]\n', '    branches: ["ma*"]\n'), 'release.yml: on: the trigger'],
-  ['push.paths', replaceOnce('    branches: ["main"]\n', '    branches: ["main"]\n    paths: ["**"]\n'), 'release.yml: on: the trigger'],
-  ['tags *', replaceOnce('    tags: ["v*"]\n', '    tags: ["*"]\n'), 'release.yml: on: the trigger'],
+  ['push.branches main and dev', replaceOnce('    branches: ["main"]\n', '    branches: [main, dev]\n'), RELEASE_ON_LINE],
+  ['push.branches removed', replaceOnce('    branches: ["main"]\n', ''), RELEASE_ON_LINE],
+  ['push.branches-ignore', replaceOnce('    branches: ["main"]\n', '    branches: ["main"]\n    branches-ignore: [dev]\n'), RELEASE_ON_LINE],
+  ['push.branches a pattern', replaceOnce('    branches: ["main"]\n', '    branches: ["ma*"]\n'), RELEASE_ON_LINE],
+  ['push.paths', replaceOnce('    branches: ["main"]\n', '    branches: ["main"]\n    paths: ["**"]\n'), RELEASE_ON_LINE],
+  ['tags *', replaceOnce('    tags: ["v*"]\n', '    tags: ["*"]\n'), RELEASE_ON_LINE],
   ['an unquoted on (parses as true)', replaceOnce('"on":\n', 'on:\n'), 'release.yml: true: unknown top-level key'],
   ['a YAML anchor and alias', replaceOnce('permissions: {}\n', 'x-perm: &p {}\npermissions: *p\n'), 'release.yml: (top): does not parse'],
   // AC 6 / §8b: the token.
@@ -810,9 +814,9 @@ const G2 = [
   }, ['release.yml: jobs.tap: schedule reaches the TAP_TOKEN job', 'release.yml: jobs.tap: schedule reaches a tag-only job']],
   ["dry-cask if github.event_name != 'pull_request' (reaches the schedule)", replaceInJob('dry-cask', DRY_IF_LINE, "    if: github.event_name != 'pull_request'\n"), ["release.yml: jobs.dry-cask.if: \"github.event_name != 'pull_request'\" is not in IF_EVENTS"]],
   ['dry-cask if DISPATCH_IF (the push of main no longer install-tests)', replaceInJob('dry-cask', DRY_IF_LINE, DISPATCH_IF_LINE), ['release.yml: jobs.dry-cask.if: must be exactly', 'release.yml: jobs: push-main reaches [build, scan, verify], not [build, dry-cask, dry-install-test, scan, verify]']],
-  ['a second cron', replaceOnce(SCHEDULE_BLOCK, `${SCHEDULE_BLOCK}    - cron: "0 0 * * *"\n`), ['release.yml: on: the trigger']],
-  ['another cron', replaceOnce(SCHEDULE_BLOCK, '  schedule:\n    - cron: "37 4 * * 1"\n'), ['release.yml: on: the trigger']],
-  ['the schedule removed', replaceOnce(SCHEDULE_BLOCK, ''), ['release.yml: on: the trigger']],
+  ['a second cron', replaceOnce(SCHEDULE_BLOCK, `${SCHEDULE_BLOCK}    - cron: "0 0 * * *"\n`), [RELEASE_ON_LINE]],
+  ['another cron', replaceOnce(SCHEDULE_BLOCK, '  schedule:\n    - cron: "37 4 * * 1"\n'), [RELEASE_ON_LINE]],
+  ['the schedule removed', replaceOnce(SCHEDULE_BLOCK, ''), [RELEASE_ON_LINE]],
 ];
 for (const [name, edit, parts] of G2) {
   test(`refused (049 G2): ${name}`, () => {

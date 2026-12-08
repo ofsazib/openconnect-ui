@@ -54,7 +54,10 @@ Both steps were done by the developer on 2026-12-01; nothing is left to do:
    until it is green
    (`gh run watch "$(gh run list --workflow release.yml --branch main --event push --limit 1 --json databaseId -q '.[0].databaseId')"`).
    It fills `main`'s keg and Rust caches under the lock's key, which the tag run on the same
-   commit restores.
+   commit restores. If that run was cancelled or replaced (the Monday/Thursday scheduled run shares
+   its concurrency group, `release-refs/heads/main`, and can replace it while it is pending), run
+   the dry run of step 2 on `main` (`gh workflow run release.yml --ref main`) and tag only after
+   it is green.
 5. **Tag (developer).** After the green main run, on any machine:
 
    ```sh

@@ -4,9 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -103,4 +103,59 @@ test('an unreadable versions file → exit 1 naming it', () => {
   assert.equal(r.code, 1);
   assert.match(r.err, /^ci-tools: cannot read .*tools\.versions/);
   assert.equal(r.out, '');
+});
+
+// Round 2 F1 (r1 review, needs permanent test): how the script starts is a closed list by real
+// path. A symlinked directory or file is still the script (it prints the list, an unknown job is
+// still exit 2); an import with no process.argv[1] runs nothing; any other start (an import from a
+// test-defined script, an argv[1] that does not resolve) is exit 2, never a silent exit 0.
+const REFUSE_START = 'ci-tools: not started as node scripts/ci-tools.mjs\n';
+
+/** Runs `node <nodeArgs…>` in a fresh temp dir holding `scriptslink` → scripts/ and `link.mjs` → ci-tools.mjs. */
+function viaLinks(nodeArgs) {
+  const dir = mkdtempSync(join(tmpdir(), 'ocui-ci-tools-start-'));
+  try {
+    symlinkSync(join(ROOT, 'scripts'), join(dir, 'scriptslink'));
+    symlinkSync(CI_TOOLS, join(dir, 'link.mjs'));
+    writeFileSync(join(dir, 'importer.mjs'), `import ${JSON.stringify(pathToFileURL(CI_TOOLS).href)};\n`);
+    const r = spawnSync('node', nodeArgs(dir), { encoding: 'utf8', cwd: dir });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const APP_LIST = () => `tools=${['cargo-nextest', 'cargo-llvm-cov', 'cargo-audit', 'cargo-deny'].map((t, i) => `${t}@${pins('CARGO_NEXTEST_VERSION', 'CARGO_LLVM_COV_VERSION', 'CARGO_AUDIT_VERSION', 'CARGO_DENY_VERSION')[i]}`).join(',')}\n`;
+const COV_LIST = () => `tools=cargo-nextest@${pins('CARGO_NEXTEST_VERSION')[0]},cargo-llvm-cov@${pins('CARGO_LLVM_COV_VERSION')[0]}\n`;
+const USAGE = 'usage: node scripts/ci-tools.mjs app|coverage [<versions file>]\n';
+
+// [name, node args of the temp dir, exit, stdout, stderr]
+const STARTS = [
+  ['a symlinked directory, app', (d) => [join(d, 'scriptslink', 'ci-tools.mjs'), 'app'], 0, APP_LIST, ''],
+  ['a symlinked directory, coverage', (d) => [join(d, 'scriptslink', 'ci-tools.mjs'), 'coverage'], 0, COV_LIST, ''],
+  ['a symlinked directory, unknown job release', (d) => [join(d, 'scriptslink', 'ci-tools.mjs'), 'release'], 2, () => '', USAGE],
+  ['a symlinked directory, no job', (d) => [join(d, 'scriptslink', 'ci-tools.mjs')], 2, () => '', USAGE],
+  ['a symlinked file, app', (d) => [join(d, 'link.mjs'), 'app'], 0, APP_LIST, ''],
+  ['a symlinked file, unknown job', (d) => [join(d, 'link.mjs'), 'ocui-test-job'], 2, () => '', USAGE],
+  ['a symlinked directory under --preserve-symlinks-main (default file at the real path)', (d) => ['--preserve-symlinks-main', join(d, 'scriptslink', 'ci-tools.mjs'), 'coverage'], 0, COV_LIST, ''],
+  ['a relative path through the symlinked directory', () => ['scriptslink/ci-tools.mjs', 'coverage'], 0, COV_LIST, ''],
+  ['imported by a test-defined script', (d) => [join(d, 'importer.mjs'), 'app'], 2, () => '', REFUSE_START],
+  ['imported by a test-defined script, no args', (d) => [join(d, 'importer.mjs')], 2, () => '', REFUSE_START],
+  ['imported from -e with an argv[1] that does not resolve', () => ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(CI_TOOLS).href)});`, 'app'], 2, () => '', REFUSE_START],
+  ['imported from -e with no argv[1] (runs nothing)', () => ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(CI_TOOLS).href)});`], 0, () => '', ''],
+];
+for (const [name, args, code, out, err] of STARTS) {
+  test(`start: ${name} → exit ${code}`, () => {
+    const r = viaLinks(args);
+    assert.equal(r.code, code, r.err);
+    assert.equal(r.out, out());
+    assert.equal(r.err, err);
+  });
+}
+
+test('start: source on stdin (no file; run in scripts/ so its imports resolve) → exit 1, nothing printed', () => {
+  const r = spawnSync('node', ['--input-type=module', '-', 'app'], { encoding: 'utf8', cwd: join(ROOT, 'scripts'), input: readFileSync(CI_TOOLS, 'utf8') });
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /ENOENT/);
 });

@@ -13,9 +13,17 @@
 //   present and its value an X.Y.Z of scripts/lib/semver.mjs, else exit 1 naming it.
 //   Prints `tools=<tool>@<version>,…` (the job's order) and a newline.
 // Exit: 0 printed; 1 a malformed or unreadable versions file; 2 usage.
-import { readFileSync } from 'node:fs';
+//
+// How it starts (closed list, task 049 round 2; paths compared after realpath on both sides, so a
+// symlinked file or directory is still this script):
+//   - realpath(process.argv[1]) equals this file's realpath → main (the usage and exits above);
+//   - process.argv[1] undefined (`node -e` / `--input-type=module` importing it) → runs nothing;
+//   - any other process.argv[1] (an import from another script, one that does not resolve) → exit 2
+//     `ci-tools: not started as node scripts/ci-tools.mjs`.
+// Source given on stdin or to -e has no file: resolving this file's path throws, exit 1.
+import { readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseVersion } from './lib/semver.mjs';
 
 /** The tools of each job, as [tool, tools.versions key] (closed list). */
@@ -32,6 +40,8 @@ const JOBS = {
   ],
 };
 const LINE = /^([A-Z][A-Z0-9_]*)=(.*)$/;
+/** This file's real path: the main check and the default versions file use it. */
+const SELF = realpathSync(fileURLToPath(import.meta.url));
 
 function die(code, message) {
   process.stderr.write(`${message}\n`);
@@ -43,7 +53,7 @@ function main(args) {
   if (args.length < 1 || args.length > 2 || !Object.hasOwn(JOBS, args[0])) {
     die(2, 'usage: node scripts/ci-tools.mjs app|coverage [<versions file>]');
   }
-  const file = args[1] ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'tools.versions');
+  const file = args[1] ?? join(dirname(SELF), '..', 'tools.versions');
   let text;
   try {
     text = readFileSync(file, 'utf8');
@@ -71,5 +81,16 @@ function main(args) {
   process.stdout.write(`tools=${out.join(',')}\n`);
 }
 
-// Runs only as a script: importing the module (scripts/tests/app-related.test.mjs) runs nothing.
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) main(process.argv.slice(2));
+/** 'main', 'import' or 'refuse' for `argv1` (process.argv[1]); see the header. */
+function startedAs(argv1) {
+  if (argv1 === undefined) return 'import';
+  try {
+    return realpathSync(argv1) === SELF ? 'main' : 'refuse';
+  } catch {
+    return 'refuse';
+  }
+}
+
+const how = startedAs(process.argv[1]);
+if (how === 'main') main(process.argv.slice(2));
+else if (how !== 'import') die(2, 'ci-tools: not started as node scripts/ci-tools.mjs');

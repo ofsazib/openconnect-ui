@@ -83,6 +83,8 @@ const PARSE =
 const TOP_KEYS = ['name', 'on', 'permissions', 'concurrency', 'jobs'];
 /** release.yml's triggers (task 049: the schedule keeps main's caches from going 7 days unused). */
 const ON = { push: { tags: ['v*'], branches: ['main'] }, workflow_dispatch: null, schedule: [{ cron: '37 4 * * 1,4' }] };
+/** The refusal of a release.yml `on` other than ON (round 2 F2): its tags, branches and cron are read from ON; release-workflow.test.mjs holds the whole line. */
+const ON_RULE = `the trigger must be exactly push of tags ${ON.push.tags.join(', ')} and of branch ${ON.push.branches.join(', ')}, workflow_dispatch (no inputs) and the Monday/Thursday schedule cron "${ON.schedule[0].cron}"`;
 const CONCURRENCY = { group: 'release-${{ github.ref }}', 'cancel-in-progress': false };
 const VERIFY_IF = "github.repository == 'ofsazib/openconnect-ui'";
 const PUSH_IF = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
@@ -409,7 +411,7 @@ const needsOf = (n) => (n === undefined ? [] : Array.isArray(n) ? n : [n]);
 function checkRelease(file, doc) {
   if (!isMap(doc)) return say(file, '', 'not a mapping');
   for (const k of Object.keys(doc)) if (!TOP_KEYS.includes(k)) say(file, keyPath('', k), 'unknown top-level key');
-  if (!isDeepStrictEqual(doc.on, ON)) say(file, 'on', 'the trigger must be exactly push of tags v* and of branch main, and workflow_dispatch (no inputs)');
+  if (!isDeepStrictEqual(doc.on, ON)) say(file, 'on', ON_RULE);
   if (!isDeepStrictEqual(doc.permissions, {})) say(file, 'permissions', 'top-level permissions must be {}');
   if (!isDeepStrictEqual(doc.concurrency, CONCURRENCY)) say(file, 'concurrency', 'must be release-${{ github.ref }}, not cancelling');
   if (!isMap(doc.jobs)) return say(file, 'jobs', 'missing');
