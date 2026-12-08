@@ -20,6 +20,8 @@ task: 049 · branch: task/049-faster-ci-checks-and-release-pipeline · security_
 | 2026-12-08 23:46 | 5    | orchestrator                            | status Changes Requested    | —        | 049-log-proc-r1.md      | —        | round 2: full, approach: change                                                                                                                                                                                       |
 | 2026-12-08 23:46 | 2    | orchestrator                            | status In Progress          | —        | —                       | —        | round 2; pre-review: continue                                                                                                                                                                                         |
 | 2026-12-08 23:57 | 2    | task-implementer (Opus, fix, fresh)     | green                       | 11m      | 049-log-imp-r2.md       | 4f083e6a | F1 realpath + closed start kinds (approach change), F2 ON_RULE from ON, F3 nextest override, release.md step 4                                                                                                        |
+| 2026-12-09 00:03 | 4    | orchestrator                            | stale check: continue       | —        | —                       | f681b983 | check run 48124540873 dispatched at f681b983                                                                                                                                                                          |
+| 2026-12-09 00:03 | 4    | task-reviewer (Opus, normal)            | PASS                        | pending  | 049-log-rev-r2.md       | f681b983 | r1 F1–F4, sec F1 fixed; CI rows AC 1 coverage cold and AC 3 dry run open                                                                                                                                              |
 
 ## Decisions
 
@@ -45,6 +47,8 @@ task: 049 · branch: task/049-faster-ci-checks-and-release-pipeline · security_
 - 2026-12-08 23:46 — sec note (schedule shares the release-refs/heads/main concurrency group and can replace a pending main push run, cancelling its pre-tag dry-install-test) — a wait: not accepted silently; round 2 adds to docs/release.md step 4 "if the main run was cancelled or replaced, dispatch the dry run on main" and to the task doc Known limits
 - 2026-12-08 23:46 — sec note (tap TAP_TOKEN checkout on v7.0.1 first used on the next tag) accept — plan Known limit 11; goes in the PR's human-review section
 - 2026-12-08 23:57 — task doc §8 Known limits: concurrency (sec note) and tap checkout (plan KL 11) added by the orchestrator
+- 2026-12-09 00:03 — r2 notes accept: ci-tools.mjs exits 2 when imported (by design, nothing imports it); Linux temp-folder shape covered by the symlinked-folder tests
+- 2026-12-09 00:03 — PR waits for check run 48124540873 (AC 1 coverage cold) and dry run 48107914613 (AC 3)
 
 ## Related logs
 
@@ -57,3 +61,4 @@ task: 049 · branch: task/049-faster-ci-checks-and-release-pipeline · security_
 - [049-log-rev-r1-sec.md](049-log-rev-r1-sec.md)
 - [049-log-proc-r1.md](049-log-proc-r1.md)
 - [049-log-imp-r2.md](049-log-imp-r2.md)
+- [049-log-rev-r2.md](049-log-rev-r2.md)
