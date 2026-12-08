@@ -1,5 +1,6 @@
-# Pinned host-tool versions (looked up 2026-11-25). Read by the Makefile (`include`) and by
-# scripts/check-tools.sh (`source`): KEY=VALUE lines, valid in both make and bash.
+# Pinned host-tool versions (looked up 2026-11-25). Read by the Makefile (`include`), by
+# scripts/check-tools.sh (`source`) and by scripts/ci-tools.mjs (task 049): KEY=VALUE lines, valid
+# in make and bash; ci-tools.mjs refuses any other line.
 # The Rust toolchain itself is pinned in rust-toolchain.toml.
 RUST_VERSION=1.100.0
 CARGO_NEXTEST_VERSION=0.9.152

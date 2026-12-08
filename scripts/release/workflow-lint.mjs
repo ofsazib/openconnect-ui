@@ -8,19 +8,23 @@
 // runs both), each parsed; any other entry (another extension, a subdirectory, a symlink, a fifo)
 // → `workflow-lint: <name>: not a known workflow file`.
 // release.yml must match RELEASE exactly: top-level keys {name, on, permissions, concurrency,
-// jobs}; `on` = {push: {tags: ["v*"], branches: ["main"]}, workflow_dispatch: null} (no inputs, no other trigger or filter; an
+// jobs}; `on` = {push: {tags: ["v*"], branches: ["main"]}, workflow_dispatch: null, schedule:
+// [{cron: "37 4 * * 1,4"}]} (task 049: the keep-warm schedule; no inputs, no other trigger, cron or filter; an
 // unquoted `on` parses as the key `true` and is refused); permissions = {}; the concurrency group;
 // exactly the jobs of JOBS with their needs, permissions, `if` and concurrency; job keys in
 // JOB_KEYS and step keys in STEP_KEYS (so no `continue-on-error`, no step `if`, no job-level
-// `uses` / `secrets`); every `uses` an action of ACTIONS pinned to a 40-hex commit; no `run`
-// holding `${{`.
+// `uses` / `secrets`); every `uses` an action of ACTIONS at the commit PINS lists for it (task
+// 049: PINS is the closed list of actions and commits for every file; any other commit is refused);
+// no `run` holding `${{`. The tap job's checkout of ofsazib/homebrew-tap has exactly the `with` keys
+// repository, token and path (task 049: tap-push.sh pushes through its persisted credential).
 // Reachability (task 034.04, §8b Guard A): each job's `if` must be a key of IF_EVENTS (the events
 // it lets the job run on; any other `if` is refused); per trigger class (push-tag: a push of a v* tag;
-// push-main: a push of main, task 034.05; workflow_dispatch), the jobs it reaches (the
-// `if` allows the event and, unless the `if` is always(), every job of `needs` is reached) must be
-// exactly TRIGGER_JOBS[trigger]; no job of TAG_ONLY (cask, publish, tap), no job with a `write`
-// permission and no job holding a TOKEN_SITES `secrets.TAP_TOKEN` site is reached by
-// push-main or workflow_dispatch. `dry-cask` must equal `cask` in steps, env, outputs, runs-on and
+// push-main: a push of main, task 034.05; workflow_dispatch; schedule, task 049), the jobs it
+// reaches (the `if` allows the event and, unless the `if` is always(), every job of `needs` is
+// reached) must be exactly TRIGGER_JOBS[trigger] (task 049: push-main also reaches dry-cask and
+// dry-install-test through DRY_IF; schedule reaches verify, build and scan); no job of TAG_ONLY
+// (cask, install-test, publish, tap), no job with a `write` permission and no job holding a
+// TOKEN_SITES `secrets.TAP_TOKEN` site is reached by push-main, workflow_dispatch or schedule. `dry-cask` must equal `cask` in steps, env, outputs, runs-on and
 // timeout-minutes (the dry run audits the cask the tag run would publish).
 // Cache steps (Guard B): the actions of CACHE_STEPS appear only in job `build`, each once, with
 // exactly CACHE_STEPS' `with` (and `id`): the brew keg cache has no restore-keys, so only the
@@ -49,12 +53,15 @@
 // TOKEN_SITES; a top-level `permissions` mapping;
 // every value under any `permissions` key `read` or `none`; triggers only from OTHER_TRIGGERS (so
 // no pull_request_target, workflow_run, schedule…); every step `uses` an action of OTHER_ACTIONS
-// (actions/checkout) pinned to a 40-hex commit and no job-level `uses`, so no step outside
-// release.yml's `build` job declares a cache action (task 034.04). What the commands of a `run`
-// step, or the code an action downloads at run time, do is not checked here. The one exception
-// (task 047, G1): check.yml must have job `coverage`, and that job must deep-equal COVERAGE (its
-// one codecov/codecov-action step pinned to a commit, tokenless, contents: read, fail_ci_if_error
-// false, `if` CHECK_IF; no needs, env or continue-on-error); the first differing path is reported.
+// (actions/checkout) at its PINS commit and no job-level `uses`, so no step outside release.yml's
+// `build` job and check.yml's APP / COVERAGE declares a cache action (tasks 034.04, 049). What the
+// commands of a `run` step, or the code an action downloads at run time, do is not checked here.
+// The exceptions (task 047 G1, task 049 G3): check.yml must have jobs `app` and `coverage`, each
+// deep-equal to APP / COVERAGE (app: the ci-tools.mjs tool list installed by taiki-e/install-action
+// with fallback none, make host-tools-ci, Swatinem/rust-cache saving only on refs/heads/dev, make
+// check, no permissions key, timeout 60; coverage: the same tools and cache steps, its one
+// codecov/codecov-action step, tokenless, contents: read, fail_ci_if_error false; both `if` CHECK_IF,
+// no needs, env or continue-on-error); the first differing path is reported.
 // check.yml's `on` must deep-equal CHECK_ON (workflow_dispatch, pull_request, and push with exactly
 // branches [dev]: no main, no tags, no branches-ignore or other filter, no other trigger), and every
 // check.yml job's `if` must be exactly CHECK_IF (a pull_request run, or a run on refs/heads/dev or a

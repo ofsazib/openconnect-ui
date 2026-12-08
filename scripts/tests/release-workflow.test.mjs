@@ -433,7 +433,8 @@ for (const [name, edit, parts] of DRY) {
 }
 
 // F1 (plan review r1): every other workflow file uses only OTHER_ACTIONS (actions/checkout) pinned
-// to a commit, and no job-level uses: no step of another workflow declares a cache action (what a
+// to a commit, and no job-level uses: no step of another workflow (or of a check.yml job other than
+// APP / COVERAGE, task 049) declares a cache action (what a
 // run step's commands do is not checked; check.yml's triggers and job ifs: the G1 round 2 tables).
 const PIN = 'a'.repeat(40);
 const checkStep = (uses) => (d) =>

@@ -66,7 +66,10 @@ The `coverage` job of `.github/workflows/check.yml` runs on pull requests and pu
 CI and coverage badges show `dev`). It runs the suite under cargo llvm-cov and
 uploads the lcov report to Codecov without a token. A failed upload does not fail the job
 (`fail_ci_if_error: false`), and the job is separate from the `app` job that runs `make check`,
-which doesn't depend on it; a failing test still fails it. The job merges the coverage profiles with
+which doesn't depend on it; a failing test still fails it. Both jobs (task 049) install
+cargo-nextest and cargo-llvm-cov (and `app` also cargo-audit and cargo-deny) as prebuilt binaries
+at the `tools.versions` pins (`scripts/ci-tools.mjs`, `taiki-e/install-action`, no fallback),
+restore the Rust build cache that pushes to `dev` save, and stop after 60 minutes. The job merges the coverage profiles with
 `--failure-mode all` and then `scripts/coverage-merge-check.mjs` checks the result: one partial
 profile (a file whose header is corrupt, left by a process killed while it wrote it) is skipped
 and named in the log; a second one, any other unreadable profile, any other `warning:` or `error:`
