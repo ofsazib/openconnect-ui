@@ -23,6 +23,21 @@ cask "openconnect-ui" do
 
   postflight_steps do
     run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/OpenConnect UI.app"]
+    if_path_exists "{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh" do
+      run "{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh",
+          sudo:         true,
+          must_succeed: false,
+          stdout_path:  "{{temp}}/ocui-helper-installed"
+    end
+    if_path_exists "{{temp}}/ocui-helper-installed" do
+      run "/bin/echo", args: ["OpenConnect UI: Helper installed."], print_stdout: true
+    end
+    unless_path_exists "{{temp}}/ocui-helper-installed" do
+      run "/bin/echo",
+          args:         ["OpenConnect UI: Helper not installed; " \
+                         "the app will ask for your administrator password at next launch."],
+          print_stdout: true
+    end
   end
 
   uninstall launchctl: "@BUNDLE_ID@.helper",

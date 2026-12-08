@@ -89,6 +89,15 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   (task 029, ADR 0013), and `make helper-install` runs the same script with sudo; with no team id
   the Helper checks the peer UID only. A user-level process
   that can write the app can change the script before the user approves (task 029 Known limit 1).
+  The Homebrew cask's `postflight_steps` runs the same bundled `install.sh` under sudo (task 048,
+  spec A7) with no argument: the allowed uid is `SUDO_UID`, which sudo sets to the uid of the user
+  running brew (helper-install.sh refuses 0); `#!/bin/bash -p` and `env -i` keep the caller's
+  environment (`sudo -E`) away from root's bash and from helper-install.sh. The release jobs check
+  the rendered cask in two layers: its Ruby source, parsed by Prism, holds only a closed list of
+  DSL calls with literal arguments (`scripts/release/cask-source-check.rb`; no `caveats`, no Ruby
+  outside the `cask` block, no `depends_on cask:`), and Homebrew's JSON form of it holds exactly
+  the app, the postflight block, the uninstall directives and the zap with pinned values
+  (`scripts/release/cask-sudo-check.mjs`). Not covered: the values neither check pins (arch, version, sha256 including :no_check, url, name, desc, homepage, livecheck), so a template edit can point the cask at another zip whose install.sh the postflight runs as root (held only by release-cask.test.mjs's golden casks and review); a Homebrew change to what an allowed call does with its pinned value; a Ruby other than Homebrew's parsing the file differently from Prism; and a user editing their local tap (they already have sudo).
 - SSO login URL (task 020): during a sign-in the gateway picks the URL openconnect passes to
   `/usr/bin/open`, so it could open any scheme `open` accepts (`file://`, app URL schemes,
   `https` to any host). Accepted because a sign-in starts only after the Server fingerprint is

@@ -52,8 +52,9 @@ the cask removes the quarantine attribute, so Gatekeeper shows no prompt at the 
 app downloaded by hand from a GitHub release needs System Settings → Privacy & Security →
 **Open Anyway** once.
 
-On first launch the app asks for the administrator password to install its Helper, the root
-LaunchDaemon that runs openconnect. Details (Open at login, upgrading, the Helper's files, a
+`brew install` asks for your password once (sudo) and installs the Helper, the root LaunchDaemon
+that runs openconnect; when that step fails, or for an app installed by hand, the app asks for the
+administrator password at first launch. Details (Open at login, upgrading, the Helper's files, a
 manual install) are in the [user guide](docs/user-guide.md). What changed in each release:
 [CHANGELOG.md](CHANGELOG.md).
 

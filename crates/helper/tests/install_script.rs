@@ -2523,15 +2523,20 @@ fn wrappers_forward_exact_arguments() {
         );
         assert!(!real.parent().unwrap().join("pwned").exists());
     }
+    // Task 048 T4 (G2 default branch): any argument count but 0 or 1 is refused, with or without
+    // `SUDO_UID`; no argument without `SUDO_UID` is refused too (T3 has the message).
     let fake = FakeApp::new("X.app");
-    for (script, args) in [
-        ("install.sh", vec![]),
-        ("install.sh", vec!["501", "x"]),
-        ("uninstall.sh", vec!["x"]),
+    for (script, args, sudo_uid) in [
+        ("install.sh", vec![], None),
+        ("install.sh", vec!["501", "x"], None),
+        ("install.sh", vec!["501", "x"], Some("501")),
+        ("install.sh", vec!["501", "502", "503"], Some("501")),
+        ("uninstall.sh", vec!["x"], None),
     ] {
-        let out = fake.run(script, &args);
+        let env: Vec<(&str, &str)> = sudo_uid.map(|u| ("SUDO_UID", u)).into_iter().collect();
+        let out = fake.run_env(script, &args, &env);
         assert_exit(&out, 2);
-        assert_eq!(fake.recorded(), None, "{script} {args:?}");
+        assert_eq!(fake.recorded(), None, "{script} {args:?} {sudo_uid:?}");
     }
 }
 
@@ -2539,13 +2544,16 @@ fn wrappers_forward_exact_arguments() {
 #[test]
 fn wrappers_refuse_outside_an_app() {
     let tmp = tempfile::tempdir().unwrap();
+    // Task 048 T9: the cask's no-argument mode (`SUDO_UID` set) is refused the same way.
     for (src, name, args) in [
         ("packaging/app-helper-install.sh", "install.sh", vec!["501"]),
+        ("packaging/app-helper-install.sh", "install.sh", vec![]),
         ("packaging/app-helper-uninstall.sh", "uninstall.sh", vec![]),
     ] {
         let p = tmp.path().join(name);
         write_exec(&p, &fs::read(repo().join(src)).unwrap());
         let out = Command::new("/bin/bash")
+            .env("SUDO_UID", "501")
             .arg(&p)
             .args(&args)
             .output()
@@ -2696,12 +2704,19 @@ fn wrappers_run_no_program_from_the_callers_path() {
     let (planted, ran) = plant_every_program();
     let path = format!("{}:{}", planted.path().display(), SYSTEM_DIRS.join(":"));
     let fake = FakeApp::new("OpenConnect UI.app");
+    // Task 048: install.sh run as a program with no argument (Homebrew's `sudo -E -- <script>`),
+    // the uid from `SUDO_UID` (ignored by the other rows: uninstall.sh reads none, an argument wins).
     for (script, args, as_program) in [
         ("uninstall.sh", vec![], false),
         ("uninstall.sh", vec![], true),
         ("install.sh", vec!["501"], false),
+        ("install.sh", vec![], true),
     ] {
-        let env = [("PATH", path.as_str()), ("HOME", "/tmp/ocui-test-home")];
+        let env = [
+            ("PATH", path.as_str()),
+            ("HOME", "/tmp/ocui-test-home"),
+            ("SUDO_UID", "501"),
+        ];
         let out = if as_program {
             fake.exec_env(script, &env)
         } else {
@@ -2978,4 +2993,200 @@ fn translocated_app_records_nothing() {
     let args = fake.recorded().unwrap();
     assert!(!args.contains(&"--app-path".to_owned()), "{args:?}");
     assert_eq!(args.last().map(String::as_str), Some("501"));
+}
+
+// ---- Task 048: install.sh's no-argument mode for the Homebrew cask (`sudo -E -- install.sh`). ----
+
+/// T3 (AC 1, C1, G2): with no argument, install.sh passes `SUDO_UID` as `--allowed-uid`, every
+/// other value as in the one-argument mode; with `SUDO_UID` unset or empty it exits 2 and runs
+/// nothing. With an argument the argument wins over `SUDO_UID` (P5: the Agent's path).
+#[test]
+fn install_wrapper_without_argument_takes_sudo_uid() {
+    let fake = FakeApp::new("OpenConnect UI.app");
+    let path = ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    let out = fake.run_env("install.sh", &[], &[path, ("SUDO_UID", "501")]);
+    assert_exit(&out, 0);
+    assert_eq!(fake.recorded().unwrap(), fake.expected_argv("install.sh"));
+    for env in [vec![path], vec![path, ("SUDO_UID", "")]] {
+        let out = fake.run_env("install.sh", &[], &env);
+        assert_exit(&out, 2);
+        assert_eq!(fake.recorded(), None, "{env:?}");
+        assert_eq!(
+            stderr(&out),
+            "install-helper: no argument and no SUDO_UID\n",
+            "{env:?}"
+        );
+    }
+    let out = fake.run_env("install.sh", &["501"], &[path, ("SUDO_UID", "777")]);
+    assert_exit(&out, 0);
+    assert_eq!(fake.recorded().unwrap(), fake.expected_argv("install.sh"));
+}
+
+/// T5 (C2, G2): run as a program (Homebrew's `sudo -E -- <script>`), install.sh's
+/// `#!/bin/bash -p` makes bash ignore `BASH_ENV`, `SHELLOPTS` and an exported function (`cd`);
+/// run as `/bin/bash <script> <uid>` (the Agent, whose environment is `PATH` only) the shebang
+/// does not apply and the same `BASH_ENV` is read (the stated limit, as uninstall.sh).
+#[test]
+fn install_wrapper_as_a_program_ignores_shell_startup_variables() {
+    let fake = FakeApp::new("OpenConnect UI.app");
+    let tmp = tempfile::tempdir().unwrap();
+    let marker = tmp.path().join("marker");
+    let bash_env = tmp.path().join("bash_env.sh");
+    fs::write(
+        &bash_env,
+        format!("/usr/bin/touch '{}'\n", marker.display()),
+    )
+    .unwrap();
+    let func = format!(
+        "() {{ /usr/bin/touch '{}'; builtin cd \"$@\"; }}",
+        marker.display()
+    );
+    let env = [
+        ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+        ("SUDO_UID", "501"),
+        ("BASH_ENV", bash_env.to_str().unwrap()),
+        ("SHELLOPTS", "xtrace"),
+        ("BASH_FUNC_cd%%", func.as_str()),
+    ];
+    let out = fake.exec_env("install.sh", &env);
+    assert_exit(&out, 0);
+    assert_eq!(fake.recorded().unwrap(), fake.expected_argv("install.sh"));
+    assert!(!marker.exists(), "BASH_ENV or the cd function ran");
+    assert!(
+        !stderr(&out).lines().any(|l| l.starts_with('+')),
+        "xtrace from SHELLOPTS: {}",
+        stderr(&out)
+    );
+    let out = fake.run_env("install.sh", &["501"], &env);
+    assert_exit(&out, 0);
+    assert!(
+        marker.exists(),
+        "the other side: /bin/bash <script> reads BASH_ENV"
+    );
+}
+
+/// T6 (C2, G2): in both modes install.sh starts helper-install.sh under `env -i` with only the
+/// system `PATH`: a planted `launchctl` first on the caller's `PATH` is not found, and planted
+/// variables (one defined here, `BASH_ENV`, `HOME`, `SUDO_UID` itself) don't reach it.
+#[test]
+fn install_wrapper_clears_the_environment() {
+    let fake = FakeApp::new("OpenConnect UI.app");
+    let stubs = tempfile::tempdir().unwrap();
+    write_exec(&stubs.path().join("launchctl"), b"#!/bin/sh\nexit 0\n");
+    let bash_env = stubs.path().join("bash_env.sh");
+    fs::write(&bash_env, "OCUI_TEST_FROM_BASH_ENV=1\n").unwrap();
+    let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", stubs.path().display());
+    for args in [vec!["501"], vec![]] {
+        let out = fake.run_env(
+            "install.sh",
+            &args,
+            &[
+                ("PATH", &path),
+                ("OCUI_TEST_VAR", "1"),
+                ("BASH_ENV", bash_env.to_str().unwrap()),
+                ("HOME", "/tmp/ocui-test-home"),
+                ("SUDO_UID", "501"),
+            ],
+        );
+        assert_exit(&out, 0);
+        assert_eq!(
+            fake.recorded().unwrap(),
+            fake.expected_argv("install.sh"),
+            "{args:?}"
+        );
+        let env = fake.side_log("env.log").unwrap();
+        for n in env.lines().map(|l| l.split('=').next().unwrap()) {
+            assert!(
+                ["PATH", "PWD", "SHLVL", "_", "OLDPWD"].contains(&n),
+                "{args:?}: unexpected variable {n} in {env}"
+            );
+        }
+        assert!(
+            env.lines()
+                .any(|l| l == "PATH=/usr/bin:/bin:/usr/sbin:/sbin"),
+            "{args:?}: {env}"
+        );
+        assert_eq!(
+            fake.side_log("launchctl.log").unwrap().trim(),
+            "/bin/launchctl",
+            "{args:?}"
+        );
+    }
+}
+
+impl FakeApp {
+    /// A fake app whose `helper-install.sh` is the real `packaging/helper-install.sh`, with an
+    /// executable `Contents/MacOS/helper` and a `Contents/Helpers/openconnect` directory, so its
+    /// path checks pass and its uid checks decide.
+    fn new_with_real_installer() -> FakeApp {
+        let fake = FakeApp::new("OpenConnect UI.app");
+        let res = fake.app.join("Contents/Resources/helper");
+        write_exec(&res.join("helper-install.sh"), &fs::read(script()).unwrap());
+        fs::create_dir_all(fake.app.join("Contents/MacOS")).unwrap();
+        write_exec(
+            &fake.app.join("Contents/MacOS/helper"),
+            b"#!/bin/sh\nexit 0\n",
+        );
+        fs::create_dir_all(fake.app.join("Contents/Helpers/openconnect")).unwrap();
+        fake
+    }
+}
+
+/// T7 (AC 5, §8b, C4): a `SUDO_UID` that is 0 or not a decimal uid in 1..4294967294 reaches the
+/// real helper-install.sh as `--allowed-uid` and is refused there (exit 2, nothing written under
+/// the app). Control: the caller's own uid passes the uid check and stops at the non-root
+/// refusal, so the refusals above are the uid check's.
+#[test]
+fn install_wrapper_sudo_uid_refusals() {
+    let fake = FakeApp::new_with_real_installer();
+    let before = snapshot(&fake.app);
+    let path = ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    for uid in [
+        "0",
+        "abc",
+        "-1",
+        "0501",
+        "+501",
+        "501 502",
+        "501\n502",
+        "4294967295",
+        "99999999999",
+    ] {
+        let out = fake.run_env("install.sh", &[], &[path, ("SUDO_UID", uid)]);
+        assert_exit(&out, 2);
+        assert!(
+            stderr(&out).contains("invalid --allowed-uid"),
+            "{uid:?}: {}",
+            stderr(&out)
+        );
+        assert_eq!(snapshot(&fake.app), before, "{uid:?}");
+    }
+    let me = my_uid().to_string();
+    let out = fake.run_env("install.sh", &[], &[path, ("SUDO_UID", &me)]);
+    assert_exit(&out, 2);
+    assert!(
+        stderr(&out).contains("run it with sudo"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stderr(&out).contains("invalid --allowed-uid"));
+    assert_eq!(snapshot(&fake.app), before);
+}
+
+/// T8 (§2 App side): the cask's mode and the Agent's mode hand helper-install.sh the same argv
+/// (the same `--app-path`, so the same `installed-by.toml`): the cask-installed Helper is the one
+/// the Agent's start check (`start_check_with_a_current_helper`) and the Helper's self-check
+/// already accept.
+#[test]
+fn install_wrapper_modes_record_the_same_app() {
+    let fake = FakeApp::new("OpenConnect UI.app");
+    let path = ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    assert_exit(
+        &fake.run_env("install.sh", &[], &[path, ("SUDO_UID", "501")]),
+        0,
+    );
+    let cask = fake.recorded().unwrap();
+    assert_exit(&fake.run_env("install.sh", &["501"], &[path]), 0);
+    assert_eq!(cask, fake.recorded().unwrap());
+    assert_eq!(cask, fake.expected_argv("install.sh"));
 }

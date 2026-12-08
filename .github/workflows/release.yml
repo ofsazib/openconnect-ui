@@ -171,6 +171,7 @@ jobs:
           echo "bundle-id=$id" >> "$GITHUB_OUTPUT"
       - name: brew style and brew audit --cask --strict (AC 3)
         run: |
+          brew ruby scripts/release/cask-source-check.rb cask/openconnect-ui.rb
           brew tap-new --no-git ofsazib/tap
           tap_dir=$(brew --repository ofsazib/tap)
           mkdir -p "$tap_dir/Casks"
@@ -178,6 +179,9 @@ jobs:
           brew trust --cask ofsazib/tap/openconnect-ui
           brew style ofsazib/tap/openconnect-ui
           brew audit --cask --strict ofsazib/tap/openconnect-ui
+          read -r id _ < <(bash packaging/app-meta.sh)
+          brew info --cask --json=v2 --variations ofsazib/tap/openconnect-ui > cask-info.json
+          node scripts/release/cask-sudo-check.mjs cask-info.json --bundle-id "$id"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets
@@ -312,6 +316,7 @@ jobs:
           echo "bundle-id=$id" >> "$GITHUB_OUTPUT"
       - name: brew style and brew audit --cask --strict (AC 3)
         run: |
+          brew ruby scripts/release/cask-source-check.rb cask/openconnect-ui.rb
           brew tap-new --no-git ofsazib/tap
           tap_dir=$(brew --repository ofsazib/tap)
           mkdir -p "$tap_dir/Casks"
@@ -319,6 +324,9 @@ jobs:
           brew trust --cask ofsazib/tap/openconnect-ui
           brew style ofsazib/tap/openconnect-ui
           brew audit --cask --strict ofsazib/tap/openconnect-ui
+          read -r id _ < <(bash packaging/app-meta.sh)
+          brew info --cask --json=v2 --variations ofsazib/tap/openconnect-ui > cask-info.json
+          node scripts/release/cask-sudo-check.mjs cask-info.json --bundle-id "$id"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets
