@@ -42,6 +42,8 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-08 11:25 | 2    | task-implementer (Opus, fix, fresh) | green | 111m (incl. CI waits) | 047-log-imp-r2.md | 63b8bc96 | F1 (a): check.yml on PR + push dev + dispatch, every job `if: CHECK_IF`; G1 refuses other triggers/ifs (22 + 16 refused rows); merge check refuses unparsed diagnostics (17 rows); run 47981587774 green on attempt 2 (attempt 1: app failed perf_idle CPU 0.60 % > 0.50 % under suite load) |
 | 2026-12-08 11:25 | 4    | orchestrator | merge-recheck --pre-review: continue | | | | reviewer spawned |
 | 2026-12-08 11:27 | 4    | orchestrator | pushed after network outage; merge-recheck --pre-review: continue | | | 53e12096 | round 2 reviewer spawned (fresh, normal) |
+| 2026-12-08 11:35 | 4    | task-reviewer (Opus, normal, round 2) | PASS | 7m | 047-log-rev-r2.md | 84ccf8f6 | sec F1 fixed (24 lint probes refused); merge-check N1 fixed; perf_idle flake (1/5 runner jobs) noted |
+| 2026-12-08 11:35 | 6    | orchestrator | status In Review | | | | archived to dev-done/tooling; lessons row release-cache-scope; KF-023 added |
 
 ## Decisions
 
@@ -75,6 +77,8 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - 2026-12-08 09:34 — F1 ruling (human): option (a) — check.yml runs on pull_request and push to dev only (workflow_dispatch kept); AC 5 and the CI badge move to dev; G1 also checks the triggers so the workflow-lint claim stays true. Round 2 size: full (the finding is about a guard). Implementer: fresh Opus — the previous one's context passed 150k (276k tokens). Fix round also tightens coverage-merge-check's default branch (normal N1 / sec N1) and adds sec N2 to §8.
 - 2026-12-08 11:25 — round 2 task doc edits applied as given by the implementer: §2 trigger line, AC 5, §8 Codecov line, §8 Known limits (round 2, incl. sec N2). The CHECK_IF job gate goes beyond the literal ruling (it closes workflow_dispatch on main/tags); accepted as within the ruling's intent, the reviewer checks it.
 - 2026-12-08 11:25 — run 47981587774 attempt 1 app failure (perf_idle_debug_agent_cpu_within_budget, 0.60 % vs 0.50 %) passed on rerun: flagged to the round-2 reviewer as a possible flake from the KF-021b change; not counted as green evidence on its own.
+- 2026-12-08 11:35 — round 2 PASS at pass_sha 84ccf8f6 (security F1 re-checked fixed). Notes: N1 perf_idle_debug_agent_cpu_within_budget flake — defer: KF-023 row added (tracking `needed`), needs a Bug task (hand-off); N2 job `if` beyond ruling (a) — accept, Known limit (round 2) in §8.
+- 2026-12-08 11:35 — lessons: new row `release-cache-scope` (from sec F1, the only blocking finding a fix round fixed).
 
 ## Related logs
 
@@ -91,3 +95,4 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 - [047-log-rev-r1.md](047-log-rev-r1.md)
 - [047-log-rev-r1-sec.md](047-log-rev-r1-sec.md)
 - [047-log-imp-r2.md](047-log-imp-r2.md)
+- [047-log-rev-r2.md](047-log-rev-r2.md)
