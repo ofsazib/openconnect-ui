@@ -18,6 +18,7 @@ task: 049 · branch: task/049-faster-ci-checks-and-release-pipeline · security_
 | 2026-12-08 23:46 | 4    | task-reviewer (Opus, normal)            | FAIL                        | 31m      | 049-log-rev-r1.md       | 209c68d7 | F1 ci-tools.mjs main-module check fails open via symlink (guard); F2 release.yml `on` refusal message omits schedule; F3 coverage job timed out on helper::vpnc_wrapper test (outside diff); F4 [process] claims rows |
 | 2026-12-08 23:46 | 4    | task-reviewer (Opus, security)          | FAIL                        | 6m       | 049-log-rev-r1-sec.md   | 209c68d7 | F1 = normal F2 (refusal message); every other probe held                                                                                                                                                              |
 | 2026-12-08 23:46 | 5    | orchestrator                            | status Changes Requested    | —        | 049-log-proc-r1.md      | —        | round 2: full, approach: change                                                                                                                                                                                       |
+| 2026-12-08 23:46 | 2    | orchestrator                            | status In Progress          | —        | —                       | —        | round 2; pre-review: continue                                                                                                                                                                                         |
 
 ## Decisions
 
