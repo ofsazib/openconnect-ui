@@ -45,6 +45,7 @@ task: 047 · branch: task/047-open-source-readiness · security_sensitive: false
 | 2026-12-08 11:35 | 4    | task-reviewer (Opus, normal, round 2)                  | PASS                                                                                | 7m                    | 047-log-rev-r2.md       | 84ccf8f6 | sec F1 fixed (24 lint probes refused); merge-check N1 fixed; perf_idle flake (1/5 runner jobs) noted                                                                                                                                                                                                                                |
 | 2026-12-08 11:35 | 6    | orchestrator                                           | status In Review                                                                    |                       |                         |          | archived to dev-done/tooling; lessons row release-cache-scope; KF-023 added                                                                                                                                                                                                                                                         |
 | 2026-12-08 11:36 | 6    | orchestrator | PR opened | | | | https://github.com/ofsazib/openconnect-ui/pull/99 |
+| 2026-12-08 11:36 | 6b   | orchestrator | merge-recheck --pre-mr 84ccf8f6: merge-as-is; status Merged to dev | | | | fr_refs empty, register unchanged; process-metrics row added |
 
 ## Decisions
 

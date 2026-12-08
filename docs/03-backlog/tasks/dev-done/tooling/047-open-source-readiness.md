@@ -3,7 +3,7 @@ task: "047"
 title: "[Desktop] Open-source readiness: README, badges, license and community files"
 type: Task
 priority: P2
-status: In Review
+status: Merged to dev
 epic: "none — open-source project hygiene"
 parent: ""
 depends_on: []
