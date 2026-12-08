@@ -1,0 +1,11 @@
+# Codecov (task 047): coverage is informational only (a drop never fails a status check), and no
+# PR comment is posted. The upload is .github/workflows/check.yml job coverage.
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
+comment: false

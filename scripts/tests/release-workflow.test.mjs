@@ -426,7 +426,8 @@ for (const [name, edit, parts] of DRY) {
 }
 
 // F1 (plan review r1): every other workflow file uses only OTHER_ACTIONS (actions/checkout) pinned
-// to a commit, and no job-level uses: no other workflow can write a cache the release build reads.
+// to a commit, and no job-level uses: no step of another workflow declares a cache action (what a
+// run step's commands do is not checked; check.yml's triggers and job ifs: the G1 round 2 tables).
 const PIN = 'a'.repeat(40);
 const checkStep = (uses) => (d) => {
   assert.equal(CHECK.split('      - name: install the pinned host tools\n').length - 1, 1);
@@ -558,4 +559,133 @@ test('T17: the cask job runs cask-sudo-check on brew info --variations after the
     '          node scripts/release/cask-sudo-check.mjs cask-info.json --bundle-id "$id"',
   ]);
   assert.equal(lines.filter((l) => l.includes('cask-sudo-check')).length, 1);
+});
+
+// Task 047 (plan G1): check.yml's job coverage must equal the lint's COVERAGE; codecov/codecov-action
+// is allowed nowhere else. Each edit is made inside the coverage job (or as named) of check.yml.
+const CODECOV = 'codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5';
+/** An edit of check.yml replacing `from` (exactly once in the whole file) with `to`. */
+const checkOnce = (from, to) => (d) => {
+  assert.equal(CHECK.split(from).length - 1, 1, `the edit's anchor must occur once in check.yml: ${from}`);
+  writeFileSync(join(d, 'check.yml'), CHECK.replace(from, to));
+};
+const COVERAGE_JOB = CHECK.slice(CHECK.indexOf('  coverage:\n'));
+const COVERAGE_REFUSED = [
+  ['fail_ci_if_error: true', checkOnce('fail_ci_if_error: false', 'fail_ci_if_error: true'), 'check.yml: jobs.coverage.steps[3].with.fail_ci_if_error: the coverage job must equal'],
+  ['a token', checkOnce('          disable_search: true\n', '          disable_search: true\n          token: x\n'), 'check.yml: jobs.coverage.steps[3].with.token: the coverage job must equal'],
+  ['use_oidc: true', checkOnce('          disable_search: true\n', '          disable_search: true\n          use_oidc: true\n'), 'check.yml: jobs.coverage.steps[3].with.use_oidc: the coverage job must equal'],
+  ['codecov pinned by a tag', checkOnce(`${CODECOV} # v7.1.1`, 'codecov/codecov-action@v7'), 'check.yml: jobs.coverage.steps[3].uses: the coverage job must equal'],
+  ['codecov pinned to another commit', checkOnce(CODECOV, `codecov/codecov-action@${'b'.repeat(40)}`), 'check.yml: jobs.coverage.steps[3].uses: the coverage job must equal'],
+  ['a test-defined action in place of codecov', checkOnce(`${CODECOV} # v7.1.1`, `ocui-test/action@${'a'.repeat(40)}`), 'check.yml: jobs.coverage.steps[3].uses: the coverage job must equal'],
+  ['contents: write', checkOnce('    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n'), 'check.yml: jobs.coverage.permissions.contents: the coverage job must equal'],
+  ['id-token: write', checkOnce('    permissions:\n      contents: read\n', '    permissions:\n      contents: read\n      id-token: write\n'), 'check.yml: jobs.coverage.permissions.id-token: the coverage job must equal'],
+  ['needs: [app]', checkOnce('  coverage:\n    if:', '  coverage:\n    needs: [app]\n    if:'), 'check.yml: jobs.coverage.needs: the coverage job must equal'],
+  ['continue-on-error', checkOnce('  coverage:\n    if:', '  coverage:\n    continue-on-error: true\n    if:'), 'check.yml: jobs.coverage.continue-on-error: the coverage job must equal'],
+  ['a job env', checkOnce('  coverage:\n    if:', '  coverage:\n    env:\n      CODECOV_TOKEN: x\n    if:'), 'check.yml: jobs.coverage.env: the coverage job must equal'],
+  ['persist-credentials removed', checkOnce('        with:\n          persist-credentials: false\n', ''), 'check.yml: jobs.coverage.steps[0].with: the coverage job must equal'],
+  ['the coverage job removed', checkOnce(COVERAGE_JOB, ''), 'check.yml: jobs.coverage: the coverage job is missing'],
+  ['codecov copied into job app', checkOnce('      - name: make check (includes security)\n', `      - uses: ${CODECOV}\n      - name: make check (includes security)\n`), 'check.yml: jobs.app.steps[2].uses: not an allowed action pinned to a commit'],
+  ['codecov in another workflow', (d) => writeFileSync(join(d, 'other.yml'), `"on":\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  coverage:\n    runs-on: macos-15\n    steps:\n      - uses: ${CODECOV}\n`), 'other.yml: jobs.coverage.steps[0].uses: not an allowed action pinned to a commit'],
+  ['a top-level env in check.yml (N3)', checkOnce('permissions:\n  contents: read\nconcurrency:', 'env:\n  CODECOV_TOKEN: x\npermissions:\n  contents: read\nconcurrency:'), 'check.yml: env: unknown top-level key'],
+  ['a top-level defaults in check.yml (N3)', checkOnce('permissions:\n  contents: read\nconcurrency:', 'defaults:\n  run:\n    shell: sh\npermissions:\n  contents: read\nconcurrency:'), 'check.yml: defaults: unknown top-level key'],
+];
+for (const [name, edit, part] of COVERAGE_REFUSED) {
+  test(`refused (G1): ${name}`, () => {
+    const r = lintCopy(edit);
+    assert.equal(r.code, 1, `${name}: ${r.err}`);
+    assert.ok(r.err.includes(part), `${name}: ${r.err}`);
+  });
+}
+
+const CHECK_DOC = JSON.parse(spawnSync('/usr/bin/ruby', ['-e', 'require "yaml"; require "json"; print JSON.generate(YAML.safe_load(File.read(ARGV[0])))', join(WORKFLOWS, 'check.yml')], { encoding: 'utf8' }).stdout);
+
+test('check.yml triggers are workflow_dispatch, pull_request and push to dev only', () => {
+  assert.deepEqual(CHECK_DOC.on, { workflow_dispatch: null, pull_request: null, push: { branches: ['dev'] } });
+});
+
+// Task 047 round 2 (security F1, human ruling (a)): no check.yml job runs in main's or a tag's cache
+// scope. The lint refuses every trigger set but CHECK_ON and every job `if` but CHECK_IF; each row
+// is one refused shape (a sibling table of COVERAGE_REFUSED).
+const CHECK_IF = "github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/task/')";
+const ON_BLOCK = '"on":\n  workflow_dispatch:\n  pull_request:\n  push:\n    branches: [dev]\n';
+const withOn = (block) => checkOnce(ON_BLOCK, `"on":\n${block}`);
+const ON_MSG = "check.yml triggers must equal the lint's CHECK_ON";
+const IF_LINE = `    if: ${CHECK_IF}\n`;
+const TRIGGER_REFUSED = [
+  ['push branches [dev, main] (the round 1 set)', withOn('  workflow_dispatch:\n  pull_request:\n  push:\n    branches: [dev, main]\n'), 'check.yml: on.push.branches[1]'],
+  ['push branches [main]', withOn('  workflow_dispatch:\n  pull_request:\n  push:\n    branches: [main]\n'), 'check.yml: on.push.branches[0]'],
+  ['push branches [dev, "ma*"] (a glob reaching main)', withOn('  workflow_dispatch:\n  pull_request:\n  push:\n    branches: [dev, "ma*"]\n'), 'check.yml: on.push.branches[1]'],
+  ['push branches ["**"]', withOn('  workflow_dispatch:\n  pull_request:\n  push:\n    branches: ["**"]\n'), 'check.yml: on.push.branches[0]'],
+  ['push with no filter (every branch, main included)', withOn('  workflow_dispatch:\n  pull_request:\n  push:\n'), 'check.yml: on.push'],
+  ['push branches-ignore instead of branches', withOn('  workflow_dispatch:\n  pull_request:\n  push:\n    branches-ignore: [feature]\n'), 'check.yml: on.push.branches'],
+  ['push branches plus branches-ignore', withOn('  workflow_dispatch:\n  pull_request:\n  push:\n    branches: [dev]\n    branches-ignore: [x]\n'), 'check.yml: on.push.branches-ignore'],
+  ['push tags added', withOn('  workflow_dispatch:\n  pull_request:\n  push:\n    branches: [dev]\n    tags: ["v*"]\n'), 'check.yml: on.push.tags'],
+  ['push tags-ignore added', withOn('  workflow_dispatch:\n  pull_request:\n  push:\n    branches: [dev]\n    tags-ignore: ["x"]\n'), 'check.yml: on.push.tags-ignore'],
+  ['push paths filter added', withOn('  workflow_dispatch:\n  pull_request:\n  push:\n    branches: [dev]\n    paths: ["**"]\n'), 'check.yml: on.push.paths'],
+  ['push branches as a string', withOn('  workflow_dispatch:\n  pull_request:\n  push:\n    branches: dev\n'), 'check.yml: on.push.branches'],
+  ['pull_request with a branches filter', withOn('  workflow_dispatch:\n  pull_request:\n    branches: [main]\n  push:\n    branches: [dev]\n'), 'check.yml: on.pull_request'],
+  ['workflow_dispatch with inputs', withOn('  workflow_dispatch:\n    inputs:\n      x:\n        type: string\n  pull_request:\n  push:\n    branches: [dev]\n'), 'check.yml: on.workflow_dispatch'],
+  ['workflow_dispatch removed', withOn('  pull_request:\n  push:\n    branches: [dev]\n'), 'check.yml: on.workflow_dispatch'],
+  ['pull_request removed', withOn('  workflow_dispatch:\n  push:\n    branches: [dev]\n'), 'check.yml: on.pull_request'],
+  ['push removed', withOn('  workflow_dispatch:\n  pull_request:\n'), 'check.yml: on.push'],
+  ['merge_group added', withOn('  workflow_dispatch:\n  pull_request:\n  merge_group:\n  push:\n    branches: [dev]\n'), 'check.yml: on.merge_group'],
+  ['schedule added (runs on main)', withOn('  workflow_dispatch:\n  pull_request:\n  schedule:\n    - cron: "0 0 * * *"\n  push:\n    branches: [dev]\n'), 'check.yml: on.schedule'],
+  ['on as a list of event names', checkOnce(ON_BLOCK, '"on": [workflow_dispatch, pull_request, push]\n'), 'check.yml: on'],
+  ['on as one event name', checkOnce(ON_BLOCK, '"on": push\n'), 'check.yml: on'],
+  ['on missing', checkOnce(ON_BLOCK, ''), 'check.yml: on'],
+  ['an unquoted on (parses as the key true)', checkOnce(ON_BLOCK, 'on:\n  workflow_dispatch:\n  pull_request:\n  push:\n    branches: [dev]\n'), 'check.yml: on'],
+];
+for (const [name, edit, part] of TRIGGER_REFUSED) {
+  test(`refused (G1 triggers): ${name}`, () => {
+    const r = lintCopy(edit);
+    assert.equal(r.code, 1, `${name}: ${r.err}`);
+    assert.ok(r.err.includes(part), `${name}: ${r.err}`);
+    assert.ok(r.err.includes(ON_MSG) || r.err.includes('unknown top-level key'), `${name}: ${r.err}`);
+  });
+}
+
+/** An edit of the `if` line of check.yml job `job` (first occurrence after `  <job>:`). */
+const withJobIf = (job, line) => (d) => {
+  const at = CHECK.indexOf(`  ${job}:\n${IF_LINE}`);
+  assert.ok(at >= 0, `no ${job} if line`);
+  const head = `  ${job}:\n`;
+  writeFileSync(join(d, 'check.yml'), CHECK.slice(0, at) + head + line + CHECK.slice(at + head.length + IF_LINE.length));
+};
+const IF_REFUSED = [];
+for (const job of ['app', 'coverage']) {
+  const p = `check.yml: jobs.${job}.if`;
+  IF_REFUSED.push(
+    [`${job}: if removed`, withJobIf(job, ''), p],
+    [`${job}: if always()`, withJobIf(job, '    if: always()\n'), p],
+    [`${job}: if true`, withJobIf(job, '    if: true\n'), p],
+    [`${job}: if lets main through`, withJobIf(job, `    if: ${CHECK_IF} || github.ref == 'refs/heads/main'\n`), p],
+    [`${job}: if a ref deny-list (not main)`, withJobIf(job, "    if: github.ref != 'refs/heads/main'\n"), p],
+    [`${job}: if CHECK_IF wrapped in \${{ }}`, withJobIf(job, `    if: \${{ ${CHECK_IF} }}\n`), p],
+    [`${job}: if CHECK_IF with the task/ prefix widened`, withJobIf(job, `    if: ${CHECK_IF.replace("'refs/heads/task/'", "'refs/heads/'")}\n`), p],
+  );
+}
+IF_REFUSED.push(['a third job with no if', checkOnce('  coverage:\n', '  extra:\n    runs-on: macos-latest\n    steps:\n      - run: "true"\n  coverage:\n'), 'check.yml: jobs.extra.if']);
+IF_REFUSED.push(['a test-defined third job with a different if', checkOnce('  coverage:\n', "  extra:\n    if: github.ref == 'refs/heads/ocui-test'\n    runs-on: macos-latest\n    steps:\n      - run: \"true\"\n  coverage:\n"), 'check.yml: jobs.extra.if']);
+for (const [name, edit, part] of IF_REFUSED) {
+  test(`refused (G1 job if): ${name}`, () => {
+    const r = lintCopy(edit);
+    assert.equal(r.code, 1, `${name}: ${r.err}`);
+    assert.ok(r.err.includes(part), `${name}: ${r.err}`);
+  });
+}
+
+test('allowed (G1 job if): a third job with exactly CHECK_IF', () => {
+  const r = lintCopy(checkOnce('  coverage:\n', `  extra:\n${IF_LINE}    runs-on: macos-latest\n    steps:\n      - run: "true"\n  coverage:\n`));
+  assert.equal(r.code, 0, r.err);
+});
+
+test('every real check.yml job has exactly CHECK_IF', () => {
+  for (const [name, job] of Object.entries(CHECK_DOC.jobs)) assert.equal(job.if, CHECK_IF, name);
+});
+
+test('the app job neither needs nor is needed by coverage', () => {
+  assert.equal(CHECK_DOC.jobs.app.needs, undefined);
+  assert.equal(CHECK_DOC.jobs.coverage.needs, undefined);
+  assert.equal(CHECK_DOC.jobs.coverage.steps[3].with.fail_ci_if_error, false);
+  assert.equal(CHECK_DOC.jobs.coverage.steps[3].with.files, 'lcov.info');
 });

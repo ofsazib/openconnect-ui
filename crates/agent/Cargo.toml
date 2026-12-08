@@ -77,7 +77,8 @@ wgpu.workspace = true
 # Task 030.01: the Agent's own test-connector feature, for its unit and integration tests only.
 agent = { path = ".", features = ["test-connector"] }
 ocui-core = { workspace = true, features = ["test-builders"] }
-egui_kittest.workspace = true
+# Task 047: the wgpu feature renders the README screenshots (ui/screenshots.rs, an ignored test).
+egui_kittest = { workspace = true, features = ["wgpu"] }
 # Task 043: the icon tests decode the committed C1 menu-bar PNGs.
 png.workspace = true
 ocui-test-support.workspace = true

@@ -2906,6 +2906,64 @@ fn installed_copy_runs_without_homebrew() {
     assert_eq!(text(&out.stdout), "OpenConnect version v9.21\n");
 }
 
+/// Whether this host's dyld enforces library validation: a program and its dylib, built here
+/// apart from the bundle and both ad-hoc signed, run with the program signed without the hardened
+/// runtime (the control: must run, else the probe panics) and then with it; enforced when the
+/// second run fails.
+fn library_validation_enforced() -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    fs::write(d.join("p.c"), "int p(void) { return 0; }\n").unwrap();
+    fs::write(
+        d.join("m.c"),
+        "int p(void);\nint main(void) { return p(); }\n",
+    )
+    .unwrap();
+    let path = |n: &str| d.join(n).to_str().unwrap().to_owned();
+    sh(
+        "cc",
+        &[
+            "-dynamiclib",
+            "-install_name",
+            "@loader_path/libp.dylib",
+            "-o",
+            &path("libp.dylib"),
+            &path("p.c"),
+        ],
+    );
+    sh(
+        "cc",
+        &[&path("m.c"), "-L", &path(""), "-lp", "-o", &path("m")],
+    );
+    let sign = |runtime: bool, f: &str| {
+        let mut args = vec!["--force"];
+        if runtime {
+            args.extend(["--options", "runtime"]);
+        }
+        let f = path(f);
+        args.extend(["--sign", "-", &f]);
+        sh("codesign", &args);
+    };
+    let run = || {
+        Command::new(d.join("m"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stderr(Stdio::null())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    sign(true, "libp.dylib");
+    sign(false, "m");
+    assert!(
+        run(),
+        "library-validation probe: the control (no runtime) did not run"
+    );
+    sign(true, "m");
+    !run()
+}
+
 /// T80 (run part, ADR 0015): with the hardened runtime, the ad-hoc `bin/openconnect` loads its
 /// ad-hoc dylibs only with `disable-library-validation`; without it dyld refuses them.
 #[test]
@@ -2948,11 +3006,21 @@ fn runtime_signed_copy_needs_library_validation_off() {
             bin.to_str().unwrap(),
         ],
     );
-    assert_ne!(
-        run().status.code(),
-        Some(0),
-        "loaded without disable-library-validation"
-    );
+    // KF-021 (task 047): the refusal is dyld's library validation, which the GitHub macOS runner
+    // does not enforce (there the copy loaded). The refusal half runs where an independent probe
+    // shows it enforced (every Mac with the default security settings, so it stays on locally);
+    // the entitlement half below runs everywhere.
+    if library_validation_enforced() {
+        assert_ne!(
+            run().status.code(),
+            Some(0),
+            "loaded without disable-library-validation"
+        );
+    } else {
+        eprintln!(
+            "refusal half not run: this host's dyld does not enforce library validation (probe)"
+        );
+    }
     let ents = repo().join("packaging/openconnect.entitlements");
     sh(
         "codesign",

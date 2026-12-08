@@ -11,6 +11,8 @@ pub mod popover_view;
 pub mod prompt_view;
 #[cfg(test)]
 pub(crate) mod render_tests;
+#[cfg(test)]
+mod screenshots;
 pub mod secret_text;
 pub mod settings_view;
 pub mod theme;
