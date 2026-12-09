@@ -1,8 +1,8 @@
 // Task 048.01: the cask's postflight_steps, as Homebrew's JSON form of the golden casks holds them
 // (fixtures/cask-info-*.json, pinned to cask-sudo-check.mjs's POSTFLIGHT by
 // release-cask-sudo.test.mjs), run through Homebrew's own Homebrew::InstallSteps::Runner by
-// fixtures/postflight-run.rb (`brew ruby`), with a fake command class (no process starts) and every
-// path under a scratch dir. Rows: install and reinstall on a shared {{temp}} (a Homebrew older
+// fixtures/postflight-run.rb (`brew ruby`), with a fake command class (no process starts) and
+// appdir and {{temp}} under a scratch dir. Rows: install and reinstall on a shared {{temp}} (a Homebrew older
 // than 7.0.10, the failing Intel runner's) and a per-operation one, the upgrade order (install,
 // the old cask's uninstall phase, install), install.sh failing (sudo refused), and each leftover
 // kind at the marker path (file, link to a file, dangling link, link to a directory, directory).
