@@ -2,7 +2,7 @@
 // scripts/release/cask-sudo-check.mjs holds the JSON of `brew info --cask --json=v2 --variations`
 // on the rendered cask to a closed shape. The two
 // fixtures were captured that way from the golden casks fixtures/cask-sonoma.rb and
-// fixtures/cask-sonoma-sequoia.rb in a scratch local tap (Homebrew 7.0.19, task 048 impl log);
+// fixtures/cask-sonoma-sequoia.rb in a scratch local tap (Homebrew 7.0.19-103-g2382914, task 048.01 impl log);
 // a template change re-captures them the same way. Each refused row is one edit of a fixture, a
 // JSON construct defined here.
 // Run: node --test 'scripts/tests/*.test.mjs' (scripts/app-test.sh runs it in `make test`).
@@ -40,7 +40,11 @@ const art = (d, key) => cask(d).artifacts.find((a) => Object.hasOwn(a, key));
 const uninstall = (d) => art(d, 'uninstall').uninstall[0];
 const zap = (d) => art(d, 'zap').zap[0];
 const steps = (d) => art(d, 'postflight_steps').postflight_steps[0].steps;
-const installStep = (d) => steps(d)[1];
+const installStep = (d) => steps(d)[2];
+const firstRemove = (d) => steps(d)[0];
+const lastRemove = (d) => steps(d).at(-1);
+const PINNED_MSG = 'cask-sudo-check: casks[0].artifacts: postflight_steps is not the pinned block (remove {{temp}}/ocui-helper-installed, run /usr/bin/xattr, run {{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh sudo, run /bin/echo, run /bin/echo, remove {{temp}}/ocui-helper-installed)\n';
+const MARKER_PATH = '{{temp}}/ocui-helper-installed';
 const sudoRun = (path) => [{ steps: [{ command: { path }, sudo: true, type: 'run' }] }];
 
 for (const name of FIXTURES) {
@@ -138,6 +142,22 @@ const REFUSED = [
   ['install.sh path changed', (d) => (installStep(d).command.path = '/tmp/install.sh'), 'postflight_steps is not the pinned'],
   ['install.sh without sudo', (d) => delete installStep(d).sudo, 'postflight_steps is not the pinned'],
   ['an extra echo step', (d) => steps(d).push({ command: { path: '/bin/echo' }, type: 'run', args: ['x'] }), 'postflight_steps is not the pinned'],
+  // Task 048.01 (§8b): the two marker removals, exact.
+  ['first remove with sudo: true', (d) => (firstRemove(d).sudo = true), 'postflight_steps is not the pinned'],
+  ['last remove with sudo: true', (d) => (lastRemove(d).sudo = true), 'postflight_steps is not the pinned'],
+  ['remove with sudo: if_needed', (d) => (firstRemove(d).sudo = 'if_needed'), 'postflight_steps is not the pinned'],
+  ['remove with recursive: true', (d) => (firstRemove(d).recursive = true), 'postflight_steps is not the pinned'],
+  ['remove another {{temp}} path', (d) => (firstRemove(d).paths[0].path = '{{temp}}/other'), 'postflight_steps is not the pinned'],
+  ['remove the /private/tmp path', (d) => (lastRemove(d).paths[0].path = '/private/tmp/ocui-helper-installed'), 'postflight_steps is not the pinned'],
+  ['remove a glob', (d) => (firstRemove(d).paths[0].path = '{{temp}}/*'), 'postflight_steps is not the pinned'],
+  ['remove two paths', (d) => firstRemove(d).paths.push({ path: '/etc/hosts' }), 'postflight_steps is not the pinned'],
+  ['remove with base temp', (d) => (firstRemove(d).paths[0] = { base: 'temp', path: 'ocui-helper-installed' }), 'postflight_steps is not the pinned'],
+  ['remove with guards', (d) => (firstRemove(d).guards = [{ path: MARKER_PATH, condition: 'if_exists', id: '9' }]), 'postflight_steps is not the pinned'],
+  ['first remove dropped', (d) => steps(d).shift(), 'postflight_steps is not the pinned'],
+  ['last remove dropped', (d) => steps(d).pop(), 'postflight_steps is not the pinned'],
+  ['a third remove', (d) => steps(d).push({ paths: [{ path: MARKER_PATH }], type: 'remove' }), 'postflight_steps is not the pinned'],
+  ['a test-defined key on a remove', (d) => (firstRemove(d).ocui_test = 1), 'postflight_steps is not the pinned'],
+  ['remove and xattr swapped', (d) => steps(d).splice(0, 2, steps(d)[1], steps(d)[0]), 'postflight_steps is not the pinned'],
   // Variations: every OS/arch variation's artifacts get the same check.
   ['on_intel preflight_steps (variation only)', (d) => (cask(d).variations.sonoma = { ...cask(d).variations.sonoma, artifacts: [...structuredClone(cask(d).artifacts), { preflight_steps: sudoRun('/x') }] }), 'variations.sonoma.artifacts: artifact preflight_steps is not allowed'],
   ['on_arm pkg (variation only)', (d) => (cask(d).variations.arm64_linux = { artifacts: [...structuredClone(cask(d).artifacts), { pkg: ['x.pkg'] }] }), 'variations.arm64_linux.artifacts: artifact pkg is not allowed'],
@@ -168,6 +188,22 @@ for (const [name, edit, errPart] of REFUSED) {
     assert.ok(r.err.includes(errPart), `${name}: ${r.err}`);
   });
 }
+
+test('the row helpers point at the steps they name', () => {
+  const d = load();
+  assert.equal(installStep(d).command.path, '{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh');
+  assert.deepEqual(firstRemove(d), { paths: [{ path: MARKER_PATH }], type: 'remove' });
+  assert.deepEqual(lastRemove(d), { paths: [{ path: MARKER_PATH }], type: 'remove' });
+});
+
+test('the postflight refusal is the whole message built from the pinned block', () => {
+  const d = load();
+  firstRemove(d).sudo = true;
+  const r = check(JSON.stringify(d));
+  assert.equal(r.code, 1);
+  assert.equal(r.out, '');
+  assert.equal(r.err, PINNED_MSG);
+});
 
 test('the second fixture (with depends_on variations) is refused for the same edits', () => {
   const d = load(FIXTURES[1]);

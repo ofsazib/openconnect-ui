@@ -3,9 +3,9 @@
   "casks": [
     {
       "token": "openconnect-ui",
-      "full_token": "ocui-test/tap/openconnect-ui",
+      "full_token": "ocui04801/probe/openconnect-ui",
       "old_tokens": [],
-      "tap": "ocui-test/tap",
+      "tap": "ocui04801/probe",
       "name": [
         "OpenConnect UI"
       ],
@@ -48,6 +48,14 @@
           "postflight_steps": [
             {
               "steps": [
+                {
+                  "paths": [
+                    {
+                      "path": "{{temp}}/ocui-helper-installed"
+                    }
+                  ],
+                  "type": "remove"
+                },
                 {
                   "command": {
                     "path": "/usr/bin/xattr"
@@ -110,6 +118,14 @@
                   "args": [
                     "OpenConnect UI: Helper not installed; the app will ask for your administrator password at next launch."
                   ]
+                },
+                {
+                  "paths": [
+                    {
+                      "path": "{{temp}}/ocui-helper-installed"
+                    }
+                  ],
+                  "type": "remove"
                 }
               ]
             }
@@ -166,7 +182,7 @@
       "languages": [],
       "ruby_source_path": "Casks/openconnect-ui.rb",
       "ruby_source_checksum": {
-        "sha256": "605fab049e1e5f5ac4e319fe6ed972677ecfa03be8cf77aed8ff6d94cb03aa92"
+        "sha256": "9e97b10eb62c2e78b6afd891505b1af97e6f09e21b6b27bf9f4b077e5a8ac898"
       },
       "variations": {
         "golden_gate": {
