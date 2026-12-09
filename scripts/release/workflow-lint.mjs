@@ -8,19 +8,23 @@
 // runs both), each parsed; any other entry (another extension, a subdirectory, a symlink, a fifo)
 // → `workflow-lint: <name>: not a known workflow file`.
 // release.yml must match RELEASE exactly: top-level keys {name, on, permissions, concurrency,
-// jobs}; `on` = {push: {tags: ["v*"], branches: ["main"]}, workflow_dispatch: null} (no inputs, no other trigger or filter; an
+// jobs}; `on` = {push: {tags: ["v*"], branches: ["main"]}, workflow_dispatch: null, schedule:
+// [{cron: "37 4 * * 1,4"}]} (task 049: the keep-warm schedule; no inputs, no other trigger, cron or filter; an
 // unquoted `on` parses as the key `true` and is refused); permissions = {}; the concurrency group;
 // exactly the jobs of JOBS with their needs, permissions, `if` and concurrency; job keys in
 // JOB_KEYS and step keys in STEP_KEYS (so no `continue-on-error`, no step `if`, no job-level
-// `uses` / `secrets`); every `uses` an action of ACTIONS pinned to a 40-hex commit; no `run`
-// holding `${{`.
+// `uses` / `secrets`); every `uses` an action of ACTIONS at the commit PINS lists for it (task
+// 049: PINS is the closed list of actions and commits for every file; any other commit is refused);
+// no `run` holding `${{`. The tap job's checkout of ofsazib/homebrew-tap has exactly the `with` keys
+// repository, token and path (task 049: tap-push.sh pushes through its persisted credential).
 // Reachability (task 034.04, §8b Guard A): each job's `if` must be a key of IF_EVENTS (the events
 // it lets the job run on; any other `if` is refused); per trigger class (push-tag: a push of a v* tag;
-// push-main: a push of main, task 034.05; workflow_dispatch), the jobs it reaches (the
-// `if` allows the event and, unless the `if` is always(), every job of `needs` is reached) must be
-// exactly TRIGGER_JOBS[trigger]; no job of TAG_ONLY (cask, publish, tap), no job with a `write`
-// permission and no job holding a TOKEN_SITES `secrets.TAP_TOKEN` site is reached by
-// push-main or workflow_dispatch. `dry-cask` must equal `cask` in steps, env, outputs, runs-on and
+// push-main: a push of main, task 034.05; workflow_dispatch; schedule, task 049), the jobs it
+// reaches (the `if` allows the event and, unless the `if` is always(), every job of `needs` is
+// reached) must be exactly TRIGGER_JOBS[trigger] (task 049: push-main also reaches dry-cask and
+// dry-install-test through DRY_IF; schedule reaches verify, build and scan); no job of TAG_ONLY
+// (cask, install-test, publish, tap), no job with a `write` permission and no job holding a
+// TOKEN_SITES `secrets.TAP_TOKEN` site is reached by push-main, workflow_dispatch or schedule. `dry-cask` must equal `cask` in steps, env, outputs, runs-on and
 // timeout-minutes (the dry run audits the cask the tag run would publish).
 // Cache steps (Guard B): the actions of CACHE_STEPS appear only in job `build`, each once, with
 // exactly CACHE_STEPS' `with` (and `id`): the brew keg cache has no restore-keys, so only the
@@ -49,12 +53,15 @@
 // TOKEN_SITES; a top-level `permissions` mapping;
 // every value under any `permissions` key `read` or `none`; triggers only from OTHER_TRIGGERS (so
 // no pull_request_target, workflow_run, schedule…); every step `uses` an action of OTHER_ACTIONS
-// (actions/checkout) pinned to a 40-hex commit and no job-level `uses`, so no step outside
-// release.yml's `build` job declares a cache action (task 034.04). What the commands of a `run`
-// step, or the code an action downloads at run time, do is not checked here. The one exception
-// (task 047, G1): check.yml must have job `coverage`, and that job must deep-equal COVERAGE (its
-// one codecov/codecov-action step pinned to a commit, tokenless, contents: read, fail_ci_if_error
-// false, `if` CHECK_IF; no needs, env or continue-on-error); the first differing path is reported.
+// (actions/checkout) at its PINS commit and no job-level `uses`, so no step outside release.yml's
+// `build` job and check.yml's APP / COVERAGE declares a cache action (tasks 034.04, 049). What the
+// commands of a `run` step, or the code an action downloads at run time, do is not checked here.
+// The exceptions (task 047 G1, task 049 G3): check.yml must have jobs `app` and `coverage`, each
+// deep-equal to APP / COVERAGE (app: the ci-tools.mjs tool list installed by taiki-e/install-action
+// with fallback none, make host-tools-ci, Swatinem/rust-cache saving only on refs/heads/dev, make
+// check, no permissions key, timeout 60; coverage: the same tools and cache steps, its one
+// codecov/codecov-action step, tokenless, contents: read, fail_ci_if_error false; both `if` CHECK_IF,
+// no needs, env or continue-on-error); the first differing path is reported.
 // check.yml's `on` must deep-equal CHECK_ON (workflow_dispatch, pull_request, and push with exactly
 // branches [dev]: no main, no tags, no branches-ignore or other filter, no other trigger), and every
 // check.yml job's `if` must be exactly CHECK_IF (a pull_request run, or a run on refs/heads/dev or a
@@ -74,11 +81,16 @@ const PARSE =
   'print JSON.generate(YAML.safe_load(File.read(ARGV[0]), permitted_classes: [], permitted_symbols: [], aliases: false))';
 
 const TOP_KEYS = ['name', 'on', 'permissions', 'concurrency', 'jobs'];
-const ON = { push: { tags: ['v*'], branches: ['main'] }, workflow_dispatch: null };
+/** release.yml's triggers (task 049: the schedule keeps main's caches from going 7 days unused). */
+const ON = { push: { tags: ['v*'], branches: ['main'] }, workflow_dispatch: null, schedule: [{ cron: '37 4 * * 1,4' }] };
+/** The refusal of a release.yml `on` other than ON (round 2 F2): its tags, branches and cron are read from ON; release-workflow.test.mjs holds the whole line. */
+const ON_RULE = `the trigger must be exactly push of tags ${ON.push.tags.join(', ')} and of branch ${ON.push.branches.join(', ')}, workflow_dispatch (no inputs) and the Monday/Thursday schedule cron "${ON.schedule[0].cron}"`;
 const CONCURRENCY = { group: 'release-${{ github.ref }}', 'cancel-in-progress': false };
 const VERIFY_IF = "github.repository == 'ofsazib/openconnect-ui'";
 const PUSH_IF = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
 const DISPATCH_IF = "github.event_name == 'workflow_dispatch'";
+/** The dry jobs' `if` (task 049, R1): a dispatch, or the push of main before a tag. */
+const DRY_IF = "github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')";
 const JOBS = {
   verify: { needs: [], permissions: { contents: 'read' }, if: VERIFY_IF },
   build: { needs: ['verify'], permissions: { contents: 'read' } },
@@ -91,33 +103,35 @@ const JOBS = {
     if: PUSH_IF,
     concurrency: { group: 'homebrew-tap', 'cancel-in-progress': false },
   },
-  'dry-cask': { needs: ['build', 'verify'], permissions: { contents: 'read' }, if: DISPATCH_IF },
-  'dry-install-test': { needs: ['build', 'dry-cask', 'verify'], permissions: { contents: 'read' }, if: DISPATCH_IF },
+  'dry-cask': { needs: ['build', 'verify'], permissions: { contents: 'read' }, if: DRY_IF },
+  'dry-install-test': { needs: ['build', 'dry-cask', 'verify'], permissions: { contents: 'read' }, if: DRY_IF },
   scan: {
     needs: ['build', 'cask', 'dry-cask', 'dry-install-test', 'install-test', 'publish', 'tap', 'verify'],
     permissions: { actions: 'read', contents: 'read' },
     if: 'always()',
   },
 };
-/** The trigger classes of ON (closed): a push of a v* tag, a push of main (task 034.05), a dispatch. */
-const CLASSES = ['push-tag', 'push-main', 'workflow_dispatch'];
+/** The trigger classes of ON (closed): a push of a v* tag, a push of main (task 034.05), a dispatch, a scheduled run (task 049). */
+const CLASSES = ['push-tag', 'push-main', 'workflow_dispatch', 'schedule'];
 /** The trigger classes each allowed job `if` lets a job run on (closed: any other `if` is refused). */
 const IF_EVENTS = new Map([
   [undefined, CLASSES],
   [VERIFY_IF, CLASSES],
   [PUSH_IF, ['push-tag']],
   [DISPATCH_IF, ['workflow_dispatch']],
+  [DRY_IF, ['push-main', 'workflow_dispatch']],
   ['always()', CLASSES],
 ]);
 /** The jobs each trigger class reaches (sorted), and the jobs only a tag push may reach. */
 const TRIGGER_JOBS = {
   'push-tag': ['build', 'cask', 'install-test', 'publish', 'scan', 'tap', 'verify'],
-  'push-main': ['build', 'scan', 'verify'],
+  'push-main': ['build', 'dry-cask', 'dry-install-test', 'scan', 'verify'],
   workflow_dispatch: ['build', 'dry-cask', 'dry-install-test', 'scan', 'verify'],
+  schedule: ['build', 'scan', 'verify'],
 };
 /** The classes that must never reach a tag-only job, a write permission or the TAP_TOKEN job. */
-const NO_PUBLISH = ['push-main', 'workflow_dispatch'];
-const TAG_ONLY = ['cask', 'publish', 'tap'];
+const NO_PUBLISH = ['push-main', 'workflow_dispatch', 'schedule'];
+const TAG_ONLY = ['cask', 'install-test', 'publish', 'tap'];
 /** Keys of `dry-cask` that must equal `cask`'s. */
 const DRY_CASK_SAME = ['steps', 'env', 'outputs', 'runs-on', 'timeout-minutes'];
 /** The cache actions: only in job `build`, each once, with exactly this `with` (and `id`). */
@@ -129,6 +143,28 @@ const CACHE_STEPS = {
 const MATRIX_JOBS = ['build', 'install-test', 'dry-install-test'];
 const JOB_KEYS = ['name', 'runs-on', 'needs', 'permissions', 'timeout-minutes', 'strategy', 'outputs', 'steps', 'concurrency', 'if', 'env'];
 const STEP_KEYS = ['name', 'id', 'uses', 'with', 'run', 'env', 'shell', 'working-directory'];
+/**
+ * Every action a workflow file may use, each at its one commit (task 049, R8; closed). Each pin's
+ * runtime was read from its action.yml at that commit (2026-12-08): node24 or composite (codecov's
+ * one nested action, actions/github-script v8.0.0, node24), so no step runs on Node 20. A new pin
+ * needs the same check.
+ */
+const PINS = {
+  'actions/checkout': '3d3c42e5aac5ba805825da76410c181273ba90b1', // v7.0.1
+  'actions/upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9', // v7.0.2
+  'actions/download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333', // v8.0.2
+  'actions/cache/restore': '55cc8345863c7cc4c66a329aec7e433d2d1c52a9', // v6.1.0
+  'actions/cache/save': '55cc8345863c7cc4c66a329aec7e433d2d1c52a9', // v6.1.0
+  'Swatinem/rust-cache': 'd1527c8f67ef9af357290475d4af4b0fab8f12e0', // v2.9.3
+  'codecov/codecov-action': '303a32d7a59b442fa8d48b6a1cc6825c09c847a5', // v7.1.1
+  'taiki-e/install-action': 'ba5e746c23a7afe3397118297613968c6e2d46e6', // v2.90.16
+};
+const pinned = (action) => `${action}@${PINS[action]}`;
+/** True when `uses` is exactly `<action>@<PINS[action]>` for an action of `allowed`. */
+const pinnedOf = (uses, allowed) => {
+  const m = typeof uses === 'string' ? /^([^@]+)@([0-9a-f]{40})$/.exec(uses) : null;
+  return Boolean(m && allowed.includes(m[1]) && Object.hasOwn(PINS, m[1]) && PINS[m[1]] === m[2]);
+};
 const ACTIONS = ['actions/checkout', 'actions/upload-artifact', 'actions/download-artifact', ...Object.keys(CACHE_STEPS)];
 /** The actions a workflow file other than release.yml may use (closed list). */
 const OTHER_ACTIONS = ['actions/checkout'];
@@ -162,35 +198,74 @@ const DRIFT = {
       'timeout-minutes': 10,
       permissions: { contents: 'read' },
       steps: [
-        { uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', with: { 'persist-credentials': false } },
+        { uses: pinned('actions/checkout'), with: { 'persist-credentials': false } },
         { name: "compare the lock with Homebrew's stable versions", run: 'node scripts/release/brew-lock.mjs --drift' },
       ],
     },
   },
 };
 
+/** The CI tool list step and the installer of check.yml (task 049, R3): versions from tools.versions only. */
+const toolSteps = (job) => [
+  { name: 'the CI tool list (the tools.versions pins, scripts/ci-tools.mjs)', id: 'tools', run: `node scripts/ci-tools.mjs ${job} >> "$GITHUB_OUTPUT"` },
+  {
+    name: 'install the cargo tools as prebuilt binaries (checksummed, no fallback)',
+    uses: pinned('taiki-e/install-action'),
+    with: { tool: '${{ steps.tools.outputs.tools }}', fallback: 'none' },
+  },
+];
+/** check.yml's Rust build cache (task 049): restored on every run, saved only by a run on refs/heads/dev. */
+const RUST_CACHE_STEP = {
+  name: 'Rust build cache (saved only on dev)',
+  uses: pinned('Swatinem/rust-cache'),
+  with: { 'cache-bin': 'false', 'save-if': "${{ github.ref == 'refs/heads/dev' }}" },
+};
+
 /**
- * check.yml's job coverage, parsed (task 047, guard G1): the whole job must equal this object. It
- * holds the one action outside release.yml other than actions/checkout: codecov/codecov-action
- * pinned to the v7.1.1 commit, tokenless (no token, no use_oidc, no env), contents: read, and
- * fail_ci_if_error false, so a failed upload never fails the job; its `if` is CHECK_IF.
+ * check.yml's job app, parsed (task 049, G3): the whole job must equal this object. The cargo tools
+ * come from taiki-e/install-action (no cargo install, fallback none, checksums on by default), the
+ * other host tools from make host-tools-ci; the Rust cache saves only on dev; no permissions key
+ * (the top-level contents: read), no env, needs or continue-on-error; timeout 60 minutes.
+ */
+const APP = {
+  if: CHECK_IF,
+  'runs-on': 'macos-latest',
+  'timeout-minutes': 60,
+  steps: [
+    { uses: pinned('actions/checkout'), with: { 'fetch-depth': 0, 'persist-credentials': false } },
+    ...toolSteps('app'),
+    { name: 'the other pinned host tools (no cargo install)', run: 'make host-tools-ci' },
+    RUST_CACHE_STEP,
+    { name: 'make check (includes security)', run: 'make check' },
+  ],
+};
+
+/**
+ * check.yml's job coverage, parsed (task 047, guard G1; task 049): the whole job must equal this
+ * object. It holds codecov/codecov-action at its pinned commit, tokenless (no token, no use_oidc,
+ * no env), contents: read, and fail_ci_if_error false, so a failed upload never fails the job; its
+ * `if` is CHECK_IF; its tools and cache steps are those of APP (task 049).
  */
 const COVERAGE = {
   if: CHECK_IF,
   'runs-on': 'macos-latest',
-  'timeout-minutes': 45,
+  'timeout-minutes': 60,
   permissions: { contents: 'read' },
   steps: [
-    { uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', with: { 'persist-credentials': false } },
-    { name: 'install the pinned host tools (as in app)', run: 'make host-tools' },
+    { uses: pinned('actions/checkout'), with: { 'persist-credentials': false } },
+    { name: 'Rust toolchain (rust-toolchain.toml)', run: 'rustup toolchain install' },
+    ...toolSteps('coverage'),
+    RUST_CACHE_STEP,
     { name: 'unit and integration tests under cargo llvm-cov (lcov; no 80 % gate)', run: 'bash scripts/app-test.sh --lcov lcov.info' },
     {
       name: 'upload to Codecov (tokenless; never fails the job)',
-      uses: 'codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5',
+      uses: pinned('codecov/codecov-action'),
       with: { files: 'lcov.info', disable_search: true, fail_ci_if_error: false },
     },
   ],
 };
+/** The check.yml jobs held to a constant (task 047, 049). */
+const CHECK_JOBS = { app: APP, coverage: COVERAGE };
 
 /** Where a token may appear in release.yml: [path pattern, exact value, extra check of the step]. */
 const TOKEN_SITES = [
@@ -336,7 +411,7 @@ const needsOf = (n) => (n === undefined ? [] : Array.isArray(n) ? n : [n]);
 function checkRelease(file, doc) {
   if (!isMap(doc)) return say(file, '', 'not a mapping');
   for (const k of Object.keys(doc)) if (!TOP_KEYS.includes(k)) say(file, keyPath('', k), 'unknown top-level key');
-  if (!isDeepStrictEqual(doc.on, ON)) say(file, 'on', 'the trigger must be exactly push of tags v* and of branch main, and workflow_dispatch (no inputs)');
+  if (!isDeepStrictEqual(doc.on, ON)) say(file, 'on', ON_RULE);
   if (!isDeepStrictEqual(doc.permissions, {})) say(file, 'permissions', 'top-level permissions must be {}');
   if (!isDeepStrictEqual(doc.concurrency, CONCURRENCY)) say(file, 'concurrency', 'must be release-${{ github.ref }}, not cancelling');
   if (!isMap(doc.jobs)) return say(file, 'jobs', 'missing');
@@ -364,8 +439,7 @@ function checkRelease(file, doc) {
       if (!isMap(step)) return say(file, sp, 'not a mapping');
       for (const k of Object.keys(step)) if (!STEP_KEYS.includes(k)) say(file, keyPath(sp, k), 'unknown step key');
       if ('uses' in step) {
-        const m = typeof step.uses === 'string' ? /^([^@]+)@([0-9a-f]{40})$/.exec(step.uses) : null;
-        if (!m || !ACTIONS.includes(m[1])) say(file, `${sp}.uses`, 'not an allowed action pinned to a commit');
+        if (!pinnedOf(step.uses, ACTIONS)) say(file, `${sp}.uses`, 'not an allowed action pinned to a commit of PINS');
         if ('run' in step) say(file, sp, 'both uses and run');
       } else if (typeof step.run !== 'string') {
         say(file, sp, 'neither uses nor run');
@@ -373,6 +447,7 @@ function checkRelease(file, doc) {
       if (typeof step.run === 'string' && step.run.includes('${{')) say(file, `${sp}.run`, 'an expression inside run (pass it through env)');
     });
   }
+  checkTapCheckout(file, doc.jobs);
   checkRunners(file, doc.jobs);
   checkReach(file, doc.jobs);
   checkCacheSteps(file, doc.jobs);
@@ -382,6 +457,20 @@ function checkRelease(file, doc) {
     for (const k of DRY_CASK_SAME) if (!isDeepStrictEqual(dry[k], cask[k])) say(file, `jobs.dry-cask.${k}`, `must equal jobs.cask.${k}`);
   }
   checkExpressions(file, doc, true);
+}
+
+/**
+ * Task 049 (F2): the tap job's checkout of ofsazib/homebrew-tap keeps its persisted credential
+ * (tap-push.sh pushes through it): its `with` keys are exactly repository, token and path.
+ */
+function checkTapCheckout(file, jobs) {
+  const steps = isMap(jobs.tap) && Array.isArray(jobs.tap.steps) ? jobs.tap.steps : [];
+  steps.forEach((st, i) => {
+    if (!isMap(st) || !isMap(st.with) || st.with.repository !== 'ofsazib/homebrew-tap') return;
+    if (!isDeepStrictEqual(Object.keys(st.with).sort(), ['path', 'repository', 'token'])) {
+      say(file, `jobs.tap.steps[${i}].with`, 'the homebrew-tap checkout must have exactly repository, token and path (persisted credentials for tap-push.sh)');
+    }
+  });
 }
 
 /** Guard A: the jobs each trigger reaches, from each job's `if` (IF_EVENTS) and `needs`. */
@@ -534,26 +623,29 @@ function checkOther(file, doc) {
     // G1 round 2 (task 047): the trigger set is exactly CHECK_ON; any other shape is refused.
     const d = firstDiff(on, CHECK_ON, 'on');
     if (d) say(file, d, 'check.yml triggers must equal the lint\'s CHECK_ON (workflow_dispatch, pull_request, push to branches [dev] only: no main, tags or other filter)');
-    if (!Object.hasOwn(jobs, 'coverage')) say(file, 'jobs.coverage', 'the coverage job is missing');
+    for (const name of Object.keys(CHECK_JOBS)) if (!Object.hasOwn(jobs, name)) say(file, `jobs.${name}`, `the ${name} job is missing`);
   }
   for (const [name, job] of Object.entries(jobs)) {
     const p = keyPath('jobs', name);
-    if (file === 'check.yml' && name !== 'coverage' && !(isMap(job) && job.if === CHECK_IF)) {
-      // G1 round 2: every check.yml job carries exactly CHECK_IF (coverage through COVERAGE).
+    if (isMap(job) && 'uses' in job) say(file, `${p}.uses`, 'a job-level uses (reusable workflow) is not allowed');
+    if (file === 'check.yml' && !(isMap(job) && job.if === CHECK_IF)) {
+      // G1 round 2: every check.yml job carries exactly CHECK_IF.
       say(file, `${p}.if`, `must be exactly ${CHECK_IF}`);
     }
-    if (file === 'check.yml' && name === 'coverage') {
-      // G1 (task 047): the job equals COVERAGE exactly; its steps skip the OTHER_ACTIONS check below.
-      const d = firstDiff(job, COVERAGE, p);
-      if (d) say(file, d, "the coverage job must equal the lint's COVERAGE (codecov/codecov-action at its pinned commit, tokenless, contents: read, fail_ci_if_error false, if CHECK_IF, no needs, env or continue-on-error)");
+    if (file === 'check.yml' && Object.hasOwn(CHECK_JOBS, name)) {
+      // G1 (task 047) / G3 (task 049): app and coverage equal APP / COVERAGE exactly; their steps skip the OTHER_ACTIONS check below.
+      const d = firstDiff(job, CHECK_JOBS[name], p);
+      if (d) {
+        say(file, d, name === 'coverage'
+          ? "the coverage job must equal the lint's COVERAGE (codecov/codecov-action at its pinned commit, tokenless, contents: read, fail_ci_if_error false, if CHECK_IF, no needs, env or continue-on-error; the tools and cache steps of APP)"
+          : "the app job must equal the lint's APP (taiki-e/install-action of the ci-tools.mjs list with fallback none, make host-tools-ci, Swatinem/rust-cache saving only on refs/heads/dev, make check; no permissions, needs, env or continue-on-error; timeout 60)");
+      }
       continue;
     }
     if (!isMap(job)) continue;
-    if ('uses' in job) say(file, `${p}.uses`, 'a job-level uses (reusable workflow) is not allowed');
     (Array.isArray(job.steps) ? job.steps : []).forEach((step, i) => {
       if (!isMap(step) || !('uses' in step)) return;
-      const m = typeof step.uses === 'string' ? /^([^@]+)@([0-9a-f]{40})$/.exec(step.uses) : null;
-      if (!m || !OTHER_ACTIONS.includes(m[1])) say(file, `${p}.steps[${i}].uses`, 'not an allowed action pinned to a commit');
+      if (!pinnedOf(step.uses, OTHER_ACTIONS)) say(file, `${p}.steps[${i}].uses`, 'not an allowed action pinned to a commit of PINS');
     });
   }
 }

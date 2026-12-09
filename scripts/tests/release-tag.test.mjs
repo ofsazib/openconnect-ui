@@ -269,14 +269,14 @@ test('verify --event workflow_dispatch: a workspace version that is not X.Y.Z �
   }, '1.2.3-rc1'));
 
 // The event list is closed: every other event (test-defined included) → exit 2, nothing printed.
-for (const event of ['pull_request', 'pull_request_target', 'schedule', '', 'PUSH', 'ocui-test-event']) {
+for (const event of ['pull_request', 'pull_request_target', '', 'PUSH', 'SCHEDULE', 'ocui-test-event']) {
   test(`verify --event '${event}' → exit 2`, () =>
     withRepo((dir) => {
       git(dir, 'tag', 'v1.2.3', 'main');
       const r = verify(dir, event, 'refs/tags/v1.2.3');
       assert.equal(r.code, 2, r.err);
       assert.equal(r.out, '');
-      assert.equal(r.err, `tag-check: --event '${event}' is not push or workflow_dispatch\n`);
+      assert.equal(r.err, `tag-check: --event '${event}' is not push, schedule or workflow_dispatch\n`);
     }));
 }
 
@@ -294,3 +294,34 @@ for (const args of [
       assert.equal(r.out, '');
     }));
 }
+
+// Task 049 (G5): a scheduled run (the keep-warm run, GitHub runs schedules on main only) passes
+// verify only on refs/heads/main, with the workspace version check of the main run.
+test('G5: verify --event schedule --ref refs/heads/main → the workspace version only', () =>
+  withRepo((dir) => {
+    for (const where of ['main', 'side']) {
+      git(dir, 'checkout', '-q', where);
+      const r = verify(dir, 'schedule', 'refs/heads/main');
+      assert.equal(r.code, 0, r.err);
+      assert.equal(r.out, 'version=1.2.3\n');
+      assert.equal(r.err, '');
+    }
+  }));
+
+for (const ref of ['refs/heads/dev', 'refs/heads/task/049-x', 'refs/tags/v1.2.3', 'refs/heads/mainx', 'refs/pull/1/merge', 'main', 'ocui-q9', '']) {
+  test(`G5: verify --event schedule --ref ${JSON.stringify(ref)} → exit 2 naming it`, () =>
+    withRepo((dir) => {
+      git(dir, 'tag', 'v1.2.3', 'main');
+      const r = verify(dir, 'schedule', ref);
+      assert.equal(r.code, 2, r.err);
+      assert.equal(r.out, '');
+      assert.equal(r.err, `tag-check: a scheduled run of ${ref} is not main\n`);
+    }));
+}
+
+test('G5: a scheduled run with a workspace version that is not X.Y.Z → exit 1', () =>
+  withRepo((dir) => {
+    const r = verify(dir, 'schedule', 'refs/heads/main');
+    assert.equal(r.code, 1);
+    assert.equal(r.err, "tag-check: the workspace version '1.2.3-rc1' is not X.Y.Z\n");
+  }, '1.2.3-rc1'));

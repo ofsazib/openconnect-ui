@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { compare, parseVersion } from '../lib/semver.mjs';
 
@@ -57,6 +57,7 @@ test('compare orders by major, minor, patch numerically', () => {
 
 const ROOT_TOML = `[workspace]
 members = ["crates/m"]
+exclude = ["crates/it"]
 resolver = "3"
 
 [workspace.package]
@@ -71,7 +72,20 @@ version.workspace = true
 edition.workspace = true
 `;
 
-function fixture(rootToml = ROOT_TOML) {
+// Task 049: crates/it is its own workspace (as the repo's make it client) with a path dependency on
+// the root member m; its Cargo.lock lists m at the root's version.
+const IT_TOML = `[workspace]
+
+[package]
+name = "it"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+m = { path = "../m" }
+`;
+
+function fixture(rootToml = ROOT_TOML, itToml = IT_TOML) {
   const dir = mkdtempSync(join(tmpdir(), 'ocui-bump-'));
   writeFileSync(join(dir, 'Cargo.toml'), rootToml);
   mkdirSync(join(dir, 'crates/m/src'), { recursive: true });
@@ -79,6 +93,11 @@ function fixture(rootToml = ROOT_TOML) {
   writeFileSync(join(dir, 'crates/m/src/lib.rs'), '');
   const r = spawnSync('cargo', ['generate-lockfile', '--offline'], { cwd: dir, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
+  mkdirSync(join(dir, 'crates/it/src'), { recursive: true });
+  writeFileSync(join(dir, 'crates/it/Cargo.toml'), itToml);
+  writeFileSync(join(dir, 'crates/it/src/lib.rs'), '');
+  const i = spawnSync('cargo', ['generate-lockfile', '--offline'], { cwd: join(dir, 'crates/it'), encoding: 'utf8' });
+  assert.equal(i.status, 0, i.stderr);
   return dir;
 }
 
@@ -92,6 +111,7 @@ function files(dir) {
     root: readFileSync(join(dir, 'Cargo.toml'), 'utf8'),
     member: readFileSync(join(dir, 'crates/m/Cargo.toml'), 'utf8'),
     lock: readFileSync(join(dir, 'Cargo.lock'), 'utf8'),
+    itLock: existsSync(join(dir, 'crates/it/Cargo.lock')) ? readFileSync(join(dir, 'crates/it/Cargo.lock'), 'utf8') : null,
   };
 }
 
@@ -200,6 +220,105 @@ test('a [workspace.package] table without a version line is refused (exit 1), fi
     assert.equal(r.code, 1, r.err);
     assert.ok(r.err.includes('bump-version: [workspace.package] must hold exactly one version line (found 0)'), r.err);
     assert.deepEqual(files(dir), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Task 049 (AC 5): the bump also updates crates/it/Cargo.lock; `cargo metadata --locked` (a full
+// resolve, which reads the lock) then passes in both workspaces.
+/** `cargo metadata --locked --offline` in `cwd` (full resolve): its exit status and stderr. */
+function lockedMetadata(cwd) {
+  const r = spawnSync('cargo', ['metadata', '--format-version', '1', '--locked', '--offline'], { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  return { code: r.status, err: r.stderr, out: r.stdout };
+}
+/** m's version in crates/it's resolve. */
+const itM = (dir) => JSON.parse(lockedMetadata(join(dir, 'crates/it')).out).packages.find((p) => p.name === 'm').version;
+const IT_M = (v) => new RegExp(`\\[\\[package\\]\\]\\nname = "m"\\nversion = "${v.replaceAll('.', '\\.')}"\\n`);
+
+test('AC 5: bump 0.1.0 → 0.1.1 also updates crates/it/Cargo.lock; --locked passes in both workspaces', () => {
+  const dir = fixture();
+  try {
+    assert.match(files(dir).itLock, IT_M('0.1.0'));
+    const r = bump(dir, ['0.1.1']);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, 'bump-version: 0.1.0 -> 0.1.1\n');
+    assert.match(files(dir).itLock, IT_M('0.1.1'));
+    assert.equal(lockedMetadata(dir).code, 0, lockedMetadata(dir).err);
+    const it = lockedMetadata(join(dir, 'crates/it'));
+    assert.equal(it.code, 0, it.err);
+    assert.equal(itM(dir), '0.1.1');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC 5: a crates/it lock already behind (m at 0.0.9) is brought to the new version', () => {
+  const dir = fixture();
+  try {
+    const p = join(dir, 'crates/it/Cargo.lock');
+    writeFileSync(p, readFileSync(p, 'utf8').replace(IT_M('0.1.0'), '[[package]]\nname = "m"\nversion = "0.0.9"\n'));
+    assert.notEqual(lockedMetadata(join(dir, 'crates/it')).code, 0, 'the planted lock is stale');
+    const r = bump(dir, ['0.1.1']);
+    assert.equal(r.code, 0, r.err);
+    assert.match(files(dir).itLock, IT_M('0.1.1'));
+    assert.equal(lockedMetadata(join(dir, 'crates/it')).code, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC 5: crates/it requiring m =0.1.0 → exit 1; Cargo.toml and both Cargo.lock files restored byte-equal', () => {
+  const dir = fixture(ROOT_TOML, IT_TOML.replace('m = { path = "../m" }', 'm = { path = "../m", version = "=0.1.0" }'));
+  try {
+    const before = files(dir);
+    const r = bump(dir, ['0.1.1']);
+    assert.equal(r.code, 1, r.err);
+    assert.ok(r.err.includes('bump-version: cargo failed in crates/it:'), r.err);
+    assert.ok(r.err.includes('Cargo.toml and the Cargo.lock files restored'), r.err);
+    assert.equal(r.out, '');
+    assert.deepEqual(files(dir), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const missing of ['Cargo.lock', 'Cargo.toml']) {
+  test(`AC 5: crates/it/${missing} missing → exit 1 before any change`, () => {
+    const dir = fixture();
+    try {
+      rmSync(join(dir, 'crates/it', missing));
+      const before = { root: readFileSync(join(dir, 'Cargo.toml'), 'utf8'), lock: readFileSync(join(dir, 'Cargo.lock'), 'utf8') };
+      const r = bump(dir, ['0.1.1']);
+      assert.equal(r.code, 1, r.err);
+      assert.equal(r.err, `bump-version: crates/it/${missing} is missing or not a regular file\n`);
+      assert.deepEqual({ root: readFileSync(join(dir, 'Cargo.toml'), 'utf8'), lock: readFileSync(join(dir, 'Cargo.lock'), 'utf8') }, before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+// Task 049: the real workspaces (Cargo.toml, Cargo.lock and crates/ of HEAD, from git archive):
+// a full `cargo metadata` of them is several MB, above execFileSync's default 1 MiB buffer (the
+// first run of the AC 5 change failed with ENOBUFS). Skipped, naming why, only when this host's
+// cargo cache cannot resolve crates/it offline.
+test('the real workspaces bump to the next patch; both locks hold it; --locked passes in both', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ocui-bump-real-'));
+  try {
+    const arch = spawnSync('bash', ['-c', 'git -C "$1" archive HEAD Cargo.toml Cargo.lock crates | tar -x -C "$2"', 'x', ROOT, dir], { encoding: 'utf8' });
+    assert.equal(arch.status, 0, arch.stderr);
+    if (lockedMetadata(join(dir, 'crates/it')).code !== 0) return t.skip('crates/it does not resolve offline on this host (cargo cache)');
+    const meta = JSON.parse(lockedMetadata(dir).out);
+    const ids = new Set(meta.workspace_members);
+    const cur = parseVersion(meta.packages.find((p) => ids.has(p.id)).version);
+    const next = `${cur.major}.${cur.minor}.${cur.patch + 1}`;
+    const r = bump(dir, [next]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(lockedMetadata(dir).code, 0);
+    assert.equal(lockedMetadata(join(dir, 'crates/it')).code, 0);
+    const itPkgs = JSON.parse(lockedMetadata(join(dir, 'crates/it')).out).packages;
+    for (const name of ['agent', 'ocui-core']) assert.equal(itPkgs.find((p) => p.name === name).version, next, name);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

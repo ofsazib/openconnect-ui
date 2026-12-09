@@ -14,7 +14,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const LINT = join(ROOT, 'scripts/release/workflow-lint.mjs');
 const WORKFLOWS = join(ROOT, '.github/workflows');
 const RELEASE = readFileSync(join(WORKFLOWS, 'release.yml'), 'utf8');
-const CHECKOUT = 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262';
+const CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';
 
 function lint(dir) {
   const r = spawnSync('node', [LINT, dir], { encoding: 'utf8' });
@@ -70,30 +70,34 @@ test('an unchanged copy passes', () => {
   assert.equal(r.code, 0, r.err);
 });
 
+// Round 2 F2: the whole refusal line of a release.yml `on` other than the lint's ON; it names each
+// trigger ON holds, the Monday/Thursday schedule's cron included.
+const RELEASE_ON_LINE = 'workflow-lint: release.yml: on: the trigger must be exactly push of tags v* and of branch main, workflow_dispatch (no inputs) and the Monday/Thursday schedule cron "37 4 * * 1,4"\n';
+
 // [name, edit, stderr line fragment]: each → exit 1.
 const REFUSED = [
   // AC 6 / §8b: triggers.
-  ['pull_request', replaceOnce('"on":\n  push:\n', '"on":\n  pull_request:\n  push:\n'), 'release.yml: on: the trigger must be exactly push of tags v* and of branch main, and workflow_dispatch (no inputs)'],
-  ['pull_request_target', replaceOnce('"on":\n  push:\n', '"on":\n  pull_request_target:\n  push:\n'), 'release.yml: on: the trigger'],
+  ['pull_request', replaceOnce('"on":\n  push:\n', '"on":\n  pull_request:\n  push:\n'), RELEASE_ON_LINE],
+  ['pull_request_target', replaceOnce('"on":\n  push:\n', '"on":\n  pull_request_target:\n  push:\n'), RELEASE_ON_LINE],
   // Task 034.04: workflow_dispatch is required, without inputs.
-  ['workflow_dispatch removed', replaceOnce('  workflow_dispatch:\n', ''), 'release.yml: on: the trigger'],
-  ['workflow_dispatch with inputs', replaceOnce('  workflow_dispatch:\n', '  workflow_dispatch:\n    inputs:\n      ref:\n        type: string\n'), 'release.yml: on: the trigger'],
-  ['workflow_dispatch as {}', replaceOnce('  workflow_dispatch:\n', '  workflow_dispatch: {}\n'), 'release.yml: on: the trigger'],
-  ['workflow_run', replaceOnce('"on":\n  push:\n', '"on":\n  workflow_run:\n    workflows: [check]\n  push:\n'), 'release.yml: on: the trigger'],
-  ['schedule', replaceOnce('"on":\n  push:\n', '"on":\n  schedule:\n    - cron: "0 0 * * *"\n  push:\n'), 'release.yml: on: the trigger'],
+  ['workflow_dispatch removed', replaceOnce('  workflow_dispatch:\n', ''), RELEASE_ON_LINE],
+  ['workflow_dispatch with inputs', replaceOnce('  workflow_dispatch:\n', '  workflow_dispatch:\n    inputs:\n      ref:\n        type: string\n'), RELEASE_ON_LINE],
+  ['workflow_dispatch as {}', replaceOnce('  workflow_dispatch:\n', '  workflow_dispatch: {}\n'), RELEASE_ON_LINE],
+  ['workflow_run', replaceOnce('"on":\n  push:\n', '"on":\n  workflow_run:\n    workflows: [check]\n  push:\n'), RELEASE_ON_LINE],
+  ['schedule with another cron (task 049: the schedule is exactly the Mon/Thu one)', replaceOnce('    - cron: "37 4 * * 1,4"\n', '    - cron: "0 0 * * *"\n'), RELEASE_ON_LINE],
   // Task 034.05 (W2): the push of main is exactly branches: ["main"].
-  ['push.branches main and dev', replaceOnce('    branches: ["main"]\n', '    branches: [main, dev]\n'), 'release.yml: on: the trigger'],
-  ['push.branches removed', replaceOnce('    branches: ["main"]\n', ''), 'release.yml: on: the trigger'],
-  ['push.branches-ignore', replaceOnce('    branches: ["main"]\n', '    branches: ["main"]\n    branches-ignore: [dev]\n'), 'release.yml: on: the trigger'],
-  ['push.branches a pattern', replaceOnce('    branches: ["main"]\n', '    branches: ["ma*"]\n'), 'release.yml: on: the trigger'],
-  ['push.paths', replaceOnce('    branches: ["main"]\n', '    branches: ["main"]\n    paths: ["**"]\n'), 'release.yml: on: the trigger'],
-  ['tags *', replaceOnce('    tags: ["v*"]\n', '    tags: ["*"]\n'), 'release.yml: on: the trigger'],
+  ['push.branches main and dev', replaceOnce('    branches: ["main"]\n', '    branches: [main, dev]\n'), RELEASE_ON_LINE],
+  ['push.branches removed', replaceOnce('    branches: ["main"]\n', ''), RELEASE_ON_LINE],
+  ['push.branches-ignore', replaceOnce('    branches: ["main"]\n', '    branches: ["main"]\n    branches-ignore: [dev]\n'), RELEASE_ON_LINE],
+  ['push.branches a pattern', replaceOnce('    branches: ["main"]\n', '    branches: ["ma*"]\n'), RELEASE_ON_LINE],
+  ['push.paths', replaceOnce('    branches: ["main"]\n', '    branches: ["main"]\n    paths: ["**"]\n'), RELEASE_ON_LINE],
+  ['tags *', replaceOnce('    tags: ["v*"]\n', '    tags: ["*"]\n'), RELEASE_ON_LINE],
   ['an unquoted on (parses as true)', replaceOnce('"on":\n', 'on:\n'), 'release.yml: true: unknown top-level key'],
   ['a YAML anchor and alias', replaceOnce('permissions: {}\n', 'x-perm: &p {}\npermissions: *p\n'), 'release.yml: (top): does not parse'],
   // AC 6 / §8b: the token.
   ['TAP_TOKEN in build env', replaceOnce('      RELEASE_ARCH: ${{ matrix.arch }}\n', '      RELEASE_ARCH: ${{ matrix.arch }}\n      T: ${{ secrets.TAP_TOKEN }}\n'), 'release.yml: jobs.build.env.T: expression refused'],
   ["secrets['TAP_TOKEN'] in cask", replaceInJob('cask', '      VERSION: ${{ needs.verify.outputs.version }}\n    outputs:\n      bundle-id', "      VERSION: ${{ needs.verify.outputs.version }}\n      T: ${{ secrets['TAP_TOKEN'] }}\n    outputs:\n      bundle-id"), 'release.yml: jobs.cask.env.T: expression refused'],
-  ['toJSON(secrets) in scan', replaceOnce('      GH_REPO: ${{ github.repository }}\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: fetch', '      GH_REPO: ${{ github.repository }}\n      ALL: ${{ toJSON(secrets) }}\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: fetch'), 'release.yml: jobs.scan.env.ALL: expression refused'],
+  ['toJSON(secrets) in scan', replaceOnce('      GH_REPO: ${{ github.repository }}\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: fetch', '      GH_REPO: ${{ github.repository }}\n      ALL: ${{ toJSON(secrets) }}\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: fetch'), 'release.yml: jobs.scan.env.ALL: expression refused'],
   ['TAP_TOKEN in tap job-level env (wrong path)', replaceOnce('      REF: ${{ github.ref }}\n      VERSION', '      REF: ${{ github.ref }}\n      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}\n      VERSION'), 'release.yml: jobs.tap.env.TAP_TOKEN: expression refused'],
   ['TAP_TOKEN on the checkout of this repo', replaceOnce('          fetch-depth: 0\n          persist-credentials: false\n      - name: never move', '          fetch-depth: 0\n          persist-credentials: false\n          token: ${{ secrets.TAP_TOKEN }}\n      - name: never move'), 'release.yml: jobs.tap.steps[0].with.token: expression refused'],
   ['github.token in build', replaceOnce('      BUILD_NUMBER: ${{ github.run_number }}\n', '      BUILD_NUMBER: ${{ github.run_number }}\n      GH_TOKEN: ${{ github.token }}\n'), 'release.yml: jobs.build.env.GH_TOKEN: expression refused'],
@@ -102,7 +106,7 @@ const REFUSED = [
   ['permissions: write-all', replaceOnce('permissions: {}\n', 'permissions: write-all\n'), 'release.yml: permissions: top-level permissions must be {}'],
   ['top-level contents: read', replaceOnce('permissions: {}\n', 'permissions:\n  contents: read\n'), 'release.yml: permissions: top-level permissions must be {}'],
   ['contents: write on tap', replaceOnce('    permissions:\n      contents: read\n    concurrency:\n      group: homebrew-tap', '    permissions:\n      contents: write\n    concurrency:\n      group: homebrew-tap'), 'release.yml: jobs.tap.permissions: must be exactly {"contents":"read"}'],
-  ['an action pinned by tag', replaceOnce('      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n      - name: workflow lint', '      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n      - name: workflow lint'), 'release.yml: jobs.verify.steps[0].uses: not an allowed action pinned to a commit'],
+  ['an action pinned by tag', replaceOnce('      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n      - name: workflow lint', '      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n      - name: workflow lint'), 'release.yml: jobs.verify.steps[0].uses: not an allowed action pinned to a commit'],
   ['an action outside the list (test-defined)', replaceOnce('      - name: workflow lint\n', `      - uses: ocui-test/evil@${'a'.repeat(40)}\n      - name: workflow lint\n`), 'release.yml: jobs.verify.steps[1].uses: not an allowed action pinned to a commit'],
   ['an expression inside run', replaceOnce('        run: node scripts/release/brew-install.mjs install openconnect\n', '        run: echo ${{ github.ref_name }} && node scripts/release/brew-install.mjs install openconnect\n'), 'release.yml: jobs.build.steps[5].run: an expression inside run'],
   // AC 5: nothing published after a failure.
@@ -178,7 +182,7 @@ for (const [name, edit, errPart] of REFUSED) {
 
 // Other workflow files.
 const OTHER = [
-  ['secrets in check.yml', (d) => writeFileSync(join(d, 'check.yml'), readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8').replace('run: make check', 'run: make check\n        env:\n          T: ${{ secrets.TAP_TOKEN }}')), 'check.yml: jobs.app.steps[2].env.T: expression refused'],
+  ['secrets in check.yml', (d) => writeFileSync(join(d, 'check.yml'), readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8').replace('run: make check', 'run: make check\n        env:\n          T: ${{ secrets.TAP_TOKEN }}')), 'check.yml: jobs.app.steps[5].env.T: expression refused'],
   ['a write permission in check.yml', (d) => writeFileSync(join(d, 'check.yml'), readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8').replace('  contents: read', '  contents: write')), "check.yml: permissions.contents: permission 'write'"],
   ['check.yml without top-level permissions', (d) => writeFileSync(join(d, 'check.yml'), readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8').replace('permissions:\n  contents: read\n', '')), 'check.yml: permissions: a top-level permissions mapping is required'],
   ['pull_request_target in check.yml', (d) => writeFileSync(join(d, 'check.yml'), readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8').replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  pull_request_target:\n')), 'check.yml: on.pull_request_target: trigger not allowed'],
@@ -218,6 +222,12 @@ test('CHECKOUT pin used by the real workflow is the one the edits anchor on', ()
 // inserted as a YAML double-quoted value (JSON.stringify) at a non-site path of release.yml (a
 // `build` job env, a `tap` step env, a `build` matrix row) and of check.yml (a step env).
 const CHECK = readFileSync(join(WORKFLOWS, 'check.yml'), 'utf8');
+const CHECK_IF_TEXT = "github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/task/')";
+/** check.yml with a third job `extra` (CHECK_IF, one run step) before coverage. */
+const CHECK_EXTRA = (() => {
+  assert.equal(CHECK.split('  coverage:\n').length - 1, 1);
+  return CHECK.replace('  coverage:\n', `  extra:\n    if: ${CHECK_IF_TEXT}\n    runs-on: macos-latest\n    steps:\n      - run: echo extra\n  coverage:\n`);
+})();
 const SITES = {
   'release.yml build env': [
     (v) => replaceOnce('      BUILD_NUMBER: ${{ github.run_number }}\n', `      BUILD_NUMBER: \${{ github.run_number }}\n      T: ${JSON.stringify(v)}\n`),
@@ -233,12 +243,11 @@ const SITES = {
     (v) => replaceOnce('      - name: zip\n', `      - name: ${JSON.stringify(v)}\n`),
     'release.yml: jobs.build.steps[10].name: expression refused',
   ],
+  // Task 049: app and coverage equal APP / COVERAGE, so the check.yml site is a step of a third
+  // job with CHECK_IF (CHECK_EXTRA), where every other rule still applies.
   'check.yml step env': [
-    (v) => (d) => {
-      assert.equal(CHECK.split('run: make check').length - 1, 1);
-      writeFileSync(join(d, 'check.yml'), CHECK.replace('run: make check', `run: make check\n        env:\n          T: ${JSON.stringify(v)}`));
-    },
-    'check.yml: jobs.app.steps[2].env.T: expression refused',
+    (v) => (d) => writeFileSync(join(d, 'check.yml'), CHECK_EXTRA.replace('run: echo extra', `run: echo extra\n        env:\n          T: ${JSON.stringify(v)}`)),
+    'check.yml: jobs.extra.steps[0].env.T: expression refused',
   ],
 };
 
@@ -312,16 +321,16 @@ for (const [site, [edit]] of Object.entries(SITES)) {
 
 // `if` values are whole expressions (no `${{ }}` needed) and are parsed the same way.
 const withCheckStepIf = (cond) => (d) =>
-  writeFileSync(join(d, 'check.yml'), CHECK.replace('        run: make check\n', `        run: make check\n        if: ${JSON.stringify(cond)}\n`));
+  writeFileSync(join(d, 'check.yml'), CHECK_EXTRA.replace('      - run: echo extra\n', `      - run: echo extra\n        if: ${JSON.stringify(cond)}\n`));
 test('refused: a bare if reading the token in check.yml', () => {
   const r = lintCopy(withCheckStepIf("contains(github.token, 'a')"));
   assert.equal(r.code, 1);
-  assert.ok(r.err.includes('check.yml: jobs.app.steps[2].if: expression refused: github.token is not allowed here'), r.err);
+  assert.ok(r.err.includes('check.yml: jobs.extra.steps[0].if: expression refused: github.token is not allowed here'), r.err);
 });
 test('refused: a bare if dumping github in check.yml', () => {
   const r = lintCopy(withCheckStepIf("toJSON(github) != ''"));
   assert.equal(r.code, 1);
-  assert.ok(r.err.includes('check.yml: jobs.app.steps[2].if: expression refused: function toJSON() is not allowed'), r.err);
+  assert.ok(r.err.includes('check.yml: jobs.extra.steps[0].if: expression refused: function toJSON() is not allowed'), r.err);
 });
 test('allowed: a bare if on github.ref in check.yml', () => {
   assert.equal(lintCopy(withCheckStepIf("github.ref == 'refs/heads/main'")).code, 0);
@@ -340,7 +349,7 @@ test('refused: github.TOKEN at the publish GH_TOKEN site', () => {
 
 // Keys: an expression in a key, or a `secrets` key (a reusable workflow's `secrets: inherit`).
 const KEYS = [
-  ['an expression key in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace('run: make check', 'run: make check\n        env:\n          ${{ github.token }}: x')), 'check.yml: jobs.app.steps[2].env["${{ github.token }}"]: a key holding an expression or named secrets'],
+  ['an expression key in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace('run: make check', 'run: make check\n        env:\n          ${{ github.token }}: x')), 'check.yml: jobs.app.steps[5].env["${{ github.token }}"]: a key holding an expression or named secrets'],
   ['secrets: inherit in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace('  app:\n', '  app:\n    secrets: inherit\n')), 'check.yml: jobs.app.secrets: a key holding an expression or named secrets'],
   ['SECRETS key in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace('  app:\n', '  app:\n    SECRETS: inherit\n')), 'check.yml: jobs.app.SECRETS: a key holding an expression or named secrets'],
 ];
@@ -355,6 +364,7 @@ for (const [name, edit, errPart] of KEYS) {
 // ---- Task 034.04: the dry run (Guard A) and the caches (Guard B) ----
 const PUSH_IF_LINE = "    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')\n";
 const DISPATCH_IF_LINE = "    if: github.event_name == 'workflow_dispatch'\n";
+const DRY_IF_LINE = "    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')\n";
 const PUSH_IF_MSG = "must be exactly github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
 
 test('the real release.yml: dispatch reaches exactly verify, build, dry-cask, dry-install-test, scan (no reach problem)', () => {
@@ -383,8 +393,8 @@ const DRY = [
   ['publish if wrapped in ${{ }}', replaceInJob('publish', PUSH_IF_LINE, "    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}\n"), [`release.yml: jobs.publish.if: ${PUSH_IF_MSG}`]],
   ['publish if in other case', replaceInJob('publish', PUSH_IF_LINE, "    if: Github.Event_Name == 'push' && startsWith(github.ref, 'refs/tags/v')\n"), [`release.yml: jobs.publish.if: ${PUSH_IF_MSG}`]],
   // Default branch: an if the lint does not know (defined here).
-  ["dry-cask if github.event_name != 'workflow_dispatch'", replaceInJob('dry-cask', DISPATCH_IF_LINE, "    if: github.event_name != 'workflow_dispatch'\n"), ["release.yml: jobs.dry-cask.if: \"github.event_name != 'workflow_dispatch'\" is not in IF_EVENTS"]],
-  ['dry-install-test if PUSH_IF', replaceInJob('dry-install-test', DISPATCH_IF_LINE, PUSH_IF_LINE), ['release.yml: jobs: workflow_dispatch reaches [build, dry-cask, scan, verify], not [build, dry-cask, dry-install-test, scan, verify]']],
+  ["dry-cask if github.event_name != 'workflow_dispatch'", replaceInJob('dry-cask', DRY_IF_LINE, "    if: github.event_name != 'workflow_dispatch'\n"), ["release.yml: jobs.dry-cask.if: \"github.event_name != 'workflow_dispatch'\" is not in IF_EVENTS"]],
+  ['dry-install-test if PUSH_IF', replaceInJob('dry-install-test', DRY_IF_LINE, PUSH_IF_LINE), ['release.yml: jobs: workflow_dispatch reaches [build, dry-cask, scan, verify], not [build, dry-cask, dry-install-test, scan, verify]']],
   ['tap needs only verify', replaceInJob('tap', '    needs: [verify, cask, install-test]\n', '    needs: [verify]\n'), ['release.yml: jobs.tap.needs: must be exactly [cask, install-test, verify]']],
   // §13: TAP_TOKEN and contents: write only in tag-reachable jobs.
   ['TAP_TOKEN in dry-cask env', replaceInJob('dry-cask', '    env:\n', '    env:\n      T: ${{ secrets.TAP_TOKEN }}\n'), ['release.yml: jobs.dry-cask.env.T: expression refused']],
@@ -427,22 +437,25 @@ for (const [name, edit, parts] of DRY) {
 }
 
 // F1 (plan review r1): every other workflow file uses only OTHER_ACTIONS (actions/checkout) pinned
-// to a commit, and no job-level uses: no step of another workflow declares a cache action (what a
+// to a commit, and no job-level uses: no step of another workflow (or of a check.yml job other than
+// APP / COVERAGE, task 049) declares a cache action (what a
 // run step's commands do is not checked; check.yml's triggers and job ifs: the G1 round 2 tables).
 const PIN = 'a'.repeat(40);
-const checkStep = (uses) => (d) => {
-  assert.equal(CHECK.split('      - name: install the pinned host tools\n').length - 1, 1);
-  writeFileSync(join(d, 'check.yml'), CHECK.replace('      - name: install the pinned host tools\n', `      - uses: ${uses}\n        with:\n          key: ocui-brew-s1-trusted-x\n          path: .ocui-brew-cache\n      - name: install the pinned host tools\n`));
-};
+const checkStep = (uses) => (d) =>
+  writeFileSync(join(d, 'check.yml'), CHECK_EXTRA.replace('      - run: echo extra\n', `      - run: echo extra\n      - uses: ${uses}\n        with:\n          key: ocui-brew-s1-trusted-x\n          path: .ocui-brew-cache\n`));
 const F1 = [
-  ['actions/cache/save in check.yml', checkStep(`actions/cache/save@${PIN}`), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
-  ['actions/cache/restore in check.yml', checkStep(`actions/cache/restore@${PIN}`), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
-  ['actions/cache in check.yml', checkStep(`actions/cache@${PIN}`), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
-  ['Swatinem/rust-cache in check.yml', checkStep(`Swatinem/rust-cache@${PIN}`), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
-  ['a test-defined action in check.yml', checkStep(`ocui-test/action@${PIN}`), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
-  ['a local action in check.yml', checkStep('./ocui-test-local'), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
-  ['a docker action in check.yml', checkStep('docker://alpine:3'), 'check.yml: jobs.app.steps[1].uses: not an allowed action pinned to a commit'],
-  ['checkout pinned by tag in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace(`${CHECKOUT} # v4.4.0`, 'actions/checkout@v4')), 'check.yml: jobs.app.steps[0].uses: not an allowed action pinned to a commit'],
+  ['actions/cache/save in check.yml', checkStep(`actions/cache/save@${PIN}`), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit'],
+  ['actions/cache/restore in check.yml', checkStep(`actions/cache/restore@${PIN}`), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit'],
+  ['actions/cache in check.yml', checkStep(`actions/cache@${PIN}`), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit'],
+  ['Swatinem/rust-cache in check.yml', checkStep(`Swatinem/rust-cache@${PIN}`), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit'],
+  ['a test-defined action in check.yml', checkStep(`ocui-test/action@${PIN}`), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit'],
+  ['a local action in check.yml', checkStep('./ocui-test-local'), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit'],
+  ['a docker action in check.yml', checkStep('docker://alpine:3'), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit'],
+  ['checkout pinned by tag in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace(`${CHECKOUT} # v7.0.1`, 'actions/checkout@v4')), "check.yml: jobs.app.steps[0].uses: the app job must equal the lint's APP"],
+  ['checkout pinned by tag in a third check.yml job', checkStep('actions/checkout@v4'), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit'],
+  ['taiki-e/install-action in a third check.yml job (only APP / COVERAGE hold it)', checkStep('taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6'), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit'],
+  ['Swatinem/rust-cache at its pinned commit in a third check.yml job', checkStep('Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0'), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit'],
+  ['checkout at another commit in a third check.yml job', checkStep(`actions/checkout@${'b'.repeat(40)}`), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit of PINS'],
   ['a job-level uses in check.yml', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace('  app:\n', '  app:\n    uses: ofsazib/x/.github/workflows/y.yml@main\n')), 'check.yml: jobs.app.uses: a job-level uses (reusable workflow) is not allowed'],
   ['a new other.yml with a cache save', (d) => writeFileSync(join(d, 'other.yml'), `"on":\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  w:\n    runs-on: macos-15\n    steps:\n      - uses: actions/cache/save@${PIN}\n        with:\n          key: ocui-brew-s1-trusted-x\n          path: .ocui-brew-cache\n`), 'other.yml: jobs.w.steps[0].uses: not an allowed action pinned to a commit'],
 ];
@@ -454,8 +467,8 @@ for (const [name, edit, part] of F1) {
   });
 }
 
-test('allowed (F1): a second pinned checkout step in check.yml', () => {
-  const r = lintCopy((d) => writeFileSync(join(d, 'check.yml'), CHECK.replace('      - name: install the pinned host tools\n', `      - uses: ${CHECKOUT}\n      - name: install the pinned host tools\n`)));
+test('allowed (F1): a second pinned checkout step in a third check.yml job', () => {
+  const r = lintCopy((d) => writeFileSync(join(d, 'check.yml'), CHECK_EXTRA.replace('      - run: echo extra\n', `      - run: echo extra\n      - uses: ${CHECKOUT}\n`)));
   assert.equal(r.code, 0, r.err);
 });
 
@@ -487,7 +500,7 @@ test('the build job runs tap → key → restore → brew-cache restore → brew
 
 // ---- Task 034.05: the push of main (W2) and the drift workflow (W1) ----
 
-test('W2: the real release.yml: a push of main reaches exactly build, scan, verify (no reach problem)', () => {
+test('W2 / task 049 R1: the real release.yml: a push of main reaches exactly build, dry-cask, dry-install-test, scan, verify (no reach problem)', () => {
   const r = lint(WORKFLOWS);
   assert.equal(r.code, 0, r.err);
 });
@@ -500,10 +513,10 @@ const W2 = [
       t = t.slice(0, x) + t.slice(x, y).replace(PUSH_IF_LINE, '') + t.slice(y);
     }
     writeFileSync(join(d, 'release.yml'), t);
-  }, ['release.yml: jobs.cask: push-main reaches a tag-only job', 'release.yml: jobs.publish: push-main reaches a tag-only job', 'release.yml: jobs.publish.permissions: push-main reaches a job with a write permission', 'release.yml: jobs: push-main reaches [build, cask, publish, scan, verify], not [build, scan, verify]']],
+  }, ['release.yml: jobs.cask: push-main reaches a tag-only job', 'release.yml: jobs.publish: push-main reaches a tag-only job', 'release.yml: jobs.publish.permissions: push-main reaches a job with a write permission', 'release.yml: jobs: push-main reaches [build, cask, dry-cask, dry-install-test, publish, scan, verify], not [build, dry-cask, dry-install-test, scan, verify]']],
   ['cask with its if removed', replaceInJob('cask', PUSH_IF_LINE, ''), ['release.yml: jobs.cask: push-main reaches a tag-only job']],
   ['build with contents: write', replaceInJob('build', '    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n'), ['release.yml: jobs.build.permissions: push-main reaches a job with a write permission', 'release.yml: jobs.build.permissions: workflow_dispatch reaches a job with a write permission']],
-  ['the TAP_TOKEN checkout moved into build', replaceInJob('build', '      - name: homebrew/core at', '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n        with:\n          repository: ofsazib/homebrew-tap\n          token: ${{ secrets.TAP_TOKEN }}\n          path: tap\n      - name: homebrew/core at'), ['release.yml: jobs.build.steps[1].with.token: expression refused', 'release.yml: jobs.build: push-main reaches the TAP_TOKEN job']],
+  ['the TAP_TOKEN checkout moved into build', replaceInJob('build', '      - name: homebrew/core at', '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          repository: ofsazib/homebrew-tap\n          token: ${{ secrets.TAP_TOKEN }}\n          path: tap\n      - name: homebrew/core at'), ['release.yml: jobs.build.steps[1].with.token: expression refused', 'release.yml: jobs.build: push-main reaches the TAP_TOKEN job']],
   ["cask if github.ref == 'refs/heads/main' (invented)", replaceInJob('cask', PUSH_IF_LINE, "    if: github.ref == 'refs/heads/main'\n"), ["release.yml: jobs.cask.if: \"github.ref == 'refs/heads/main'\" is not in IF_EVENTS"]],
 ];
 for (const [name, edit, parts] of W2) {
@@ -590,12 +603,12 @@ const checkOnce = (from, to) => (d) => {
 };
 const COVERAGE_JOB = CHECK.slice(CHECK.indexOf('  coverage:\n'));
 const COVERAGE_REFUSED = [
-  ['fail_ci_if_error: true', checkOnce('fail_ci_if_error: false', 'fail_ci_if_error: true'), 'check.yml: jobs.coverage.steps[3].with.fail_ci_if_error: the coverage job must equal'],
-  ['a token', checkOnce('          disable_search: true\n', '          disable_search: true\n          token: x\n'), 'check.yml: jobs.coverage.steps[3].with.token: the coverage job must equal'],
-  ['use_oidc: true', checkOnce('          disable_search: true\n', '          disable_search: true\n          use_oidc: true\n'), 'check.yml: jobs.coverage.steps[3].with.use_oidc: the coverage job must equal'],
-  ['codecov pinned by a tag', checkOnce(`${CODECOV} # v7.1.1`, 'codecov/codecov-action@v7'), 'check.yml: jobs.coverage.steps[3].uses: the coverage job must equal'],
-  ['codecov pinned to another commit', checkOnce(CODECOV, `codecov/codecov-action@${'b'.repeat(40)}`), 'check.yml: jobs.coverage.steps[3].uses: the coverage job must equal'],
-  ['a test-defined action in place of codecov', checkOnce(`${CODECOV} # v7.1.1`, `ocui-test/action@${'a'.repeat(40)}`), 'check.yml: jobs.coverage.steps[3].uses: the coverage job must equal'],
+  ['fail_ci_if_error: true', checkOnce('fail_ci_if_error: false', 'fail_ci_if_error: true'), 'check.yml: jobs.coverage.steps[6].with.fail_ci_if_error: the coverage job must equal'],
+  ['a token', checkOnce('          disable_search: true\n', '          disable_search: true\n          token: x\n'), 'check.yml: jobs.coverage.steps[6].with.token: the coverage job must equal'],
+  ['use_oidc: true', checkOnce('          disable_search: true\n', '          disable_search: true\n          use_oidc: true\n'), 'check.yml: jobs.coverage.steps[6].with.use_oidc: the coverage job must equal'],
+  ['codecov pinned by a tag', checkOnce(`${CODECOV} # v7.1.1`, 'codecov/codecov-action@v7'), 'check.yml: jobs.coverage.steps[6].uses: the coverage job must equal'],
+  ['codecov pinned to another commit', checkOnce(CODECOV, `codecov/codecov-action@${'b'.repeat(40)}`), 'check.yml: jobs.coverage.steps[6].uses: the coverage job must equal'],
+  ['a test-defined action in place of codecov', checkOnce(`${CODECOV} # v7.1.1`, `ocui-test/action@${'a'.repeat(40)}`), 'check.yml: jobs.coverage.steps[6].uses: the coverage job must equal'],
   ['contents: write', checkOnce('    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n'), 'check.yml: jobs.coverage.permissions.contents: the coverage job must equal'],
   ['id-token: write', checkOnce('    permissions:\n      contents: read\n', '    permissions:\n      contents: read\n      id-token: write\n'), 'check.yml: jobs.coverage.permissions.id-token: the coverage job must equal'],
   ['needs: [app]', checkOnce('  coverage:\n    if:', '  coverage:\n    needs: [app]\n    if:'), 'check.yml: jobs.coverage.needs: the coverage job must equal'],
@@ -603,7 +616,7 @@ const COVERAGE_REFUSED = [
   ['a job env', checkOnce('  coverage:\n    if:', '  coverage:\n    env:\n      CODECOV_TOKEN: x\n    if:'), 'check.yml: jobs.coverage.env: the coverage job must equal'],
   ['persist-credentials removed', checkOnce('        with:\n          persist-credentials: false\n', ''), 'check.yml: jobs.coverage.steps[0].with: the coverage job must equal'],
   ['the coverage job removed', checkOnce(COVERAGE_JOB, ''), 'check.yml: jobs.coverage: the coverage job is missing'],
-  ['codecov copied into job app', checkOnce('      - name: make check (includes security)\n', `      - uses: ${CODECOV}\n      - name: make check (includes security)\n`), 'check.yml: jobs.app.steps[2].uses: not an allowed action pinned to a commit'],
+  ['codecov copied into job app', checkOnce('      - name: make check (includes security)\n', `      - uses: ${CODECOV}\n      - name: make check (includes security)\n`), "check.yml: jobs.app.steps[5].name: the app job must equal the lint's APP"],
   ['codecov in another workflow', (d) => writeFileSync(join(d, 'other.yml'), `"on":\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  coverage:\n    runs-on: macos-15\n    steps:\n      - uses: ${CODECOV}\n`), 'other.yml: jobs.coverage.steps[0].uses: not an allowed action pinned to a commit'],
   ['a top-level env in check.yml (N3)', checkOnce('permissions:\n  contents: read\nconcurrency:', 'env:\n  CODECOV_TOKEN: x\npermissions:\n  contents: read\nconcurrency:'), 'check.yml: env: unknown top-level key'],
   ['a top-level defaults in check.yml (N3)', checkOnce('permissions:\n  contents: read\nconcurrency:', 'defaults:\n  run:\n    shell: sh\npermissions:\n  contents: read\nconcurrency:'), 'check.yml: defaults: unknown top-level key'],
@@ -705,6 +718,201 @@ test('every real check.yml job has exactly CHECK_IF', () => {
 test('the app job neither needs nor is needed by coverage', () => {
   assert.equal(CHECK_DOC.jobs.app.needs, undefined);
   assert.equal(CHECK_DOC.jobs.coverage.needs, undefined);
-  assert.equal(CHECK_DOC.jobs.coverage.steps[3].with.fail_ci_if_error, false);
-  assert.equal(CHECK_DOC.jobs.coverage.steps[3].with.files, 'lcov.info');
+  assert.equal(CHECK_DOC.jobs.coverage.steps[6].with.fail_ci_if_error, false);
+  assert.equal(CHECK_DOC.jobs.coverage.steps[6].with.files, 'lcov.info');
 });
+
+// ---- Task 049: PINS (G1), the schedule (G2), check.yml's APP / COVERAGE (G3), the tap checkout (F2) ----
+const OLD_CHECKOUT = 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262'; // v4.4.0, node20
+const NEW_PIN = '3d3c42e5aac5ba805825da76410c181273ba90b1';
+/** Every `uses` of the real workflow files, parsed. */
+const usesOf = (doc) => Object.values(doc.jobs).flatMap((j) => (j.steps ?? []).filter((st) => 'uses' in st).map((st) => st.uses));
+const parseYaml = (name) => JSON.parse(spawnSync('/usr/bin/ruby', ['-e', 'require "yaml"; require "json"; print JSON.generate(YAML.safe_load(File.read(ARGV[0])))', join(WORKFLOWS, name)], { encoding: 'utf8' }).stdout);
+const TEST_PINS = {
+  'actions/checkout': NEW_PIN,
+  'actions/upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+  'actions/download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333',
+  'actions/cache/restore': '55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
+  'actions/cache/save': '55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
+  'Swatinem/rust-cache': 'd1527c8f67ef9af357290475d4af4b0fab8f12e0',
+  'codecov/codecov-action': '303a32d7a59b442fa8d48b6a1cc6825c09c847a5',
+  'taiki-e/install-action': 'ba5e746c23a7afe3397118297613968c6e2d46e6',
+};
+
+test('G1: every real uses is <action>@<its pin> and no checkout is the node20 v4.4.0 commit', () => {
+  for (const name of ['release.yml', 'check.yml', 'brew-drift.yml']) {
+    for (const uses of usesOf(parseYaml(name))) {
+      const [action, sha] = uses.split('@');
+      assert.equal(sha, TEST_PINS[action], `${name}: ${uses}`);
+    }
+  }
+});
+
+const G1 = [
+  ['the v4.4.0 checkout in release.yml verify', replaceInJob('verify', `${CHECKOUT} # v7.0.1`, OLD_CHECKOUT), 'release.yml: jobs.verify.steps[0].uses: not an allowed action pinned to a commit of PINS'],
+  ['the v4.4.0 checkout in check.yml app', (d) => writeFileSync(join(d, 'check.yml'), CHECK.replace(CHECKOUT, OLD_CHECKOUT)), "check.yml: jobs.app.steps[0].uses: the app job must equal the lint's APP"],
+  ['the v4.4.0 checkout in brew-drift.yml', (d) => writeFileSync(join(d, 'brew-drift.yml'), readFileSync(join(WORKFLOWS, 'brew-drift.yml'), 'utf8').replace(CHECKOUT, OLD_CHECKOUT)), "brew-drift.yml: jobs.drift.steps[0].uses: brew-drift.yml must equal the lint's DRIFT"],
+  ['the v4.4.0 checkout in a third check.yml job', (d) => writeFileSync(join(d, 'check.yml'), CHECK_EXTRA.replace('      - run: echo extra\n', `      - run: echo extra\n      - uses: ${OLD_CHECKOUT}\n`)), 'check.yml: jobs.extra.steps[1].uses: not an allowed action pinned to a commit of PINS'],
+  ['checkout at another 40-hex commit in release.yml', replaceInJob('verify', `${CHECKOUT} # v7.0.1`, `actions/checkout@${'b'.repeat(40)}`), 'release.yml: jobs.verify.steps[0].uses: not an allowed action pinned to a commit of PINS'],
+  ['upload-artifact at checkout\'s commit', replaceInJob('build', 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        with:\n          name: zip-', `actions/upload-artifact@${NEW_PIN}\n        with:\n          name: zip-`), 'release.yml: jobs.build.steps[13].uses: not an allowed action pinned to a commit of PINS'],
+  ['a 39-hex commit', replaceInJob('verify', `${CHECKOUT} # v7.0.1`, `actions/checkout@${NEW_PIN.slice(1)}`), 'release.yml: jobs.verify.steps[0].uses: not an allowed action pinned to a commit of PINS'],
+  ['an upper-case commit', replaceInJob('verify', `${CHECKOUT} # v7.0.1`, `actions/checkout@${NEW_PIN.toUpperCase()}`), 'release.yml: jobs.verify.steps[0].uses: not an allowed action pinned to a commit of PINS'],
+  ['rust-cache at another commit in build', replaceInJob('build', 'Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0', `Swatinem/rust-cache@${'a'.repeat(40)}`), 'release.yml: jobs.build.steps[7].uses: not an allowed action pinned to a commit of PINS'],
+  ['taiki-e/install-action (pinned) in release.yml', replaceInJob('verify', '      - name: workflow lint\n', '      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6\n      - name: workflow lint\n'), 'release.yml: jobs.verify.steps[1].uses: not an allowed action pinned to a commit of PINS'],
+  ['a test-defined action at a 40-hex commit in release.yml', replaceInJob('verify', '      - name: workflow lint\n', `      - uses: ocui-test/evil@${'a'.repeat(40)}\n      - name: workflow lint\n`), 'release.yml: jobs.verify.steps[1].uses: not an allowed action pinned to a commit of PINS'],
+  ['an other.yml with checkout at another commit', (d) => writeFileSync(join(d, 'other.yml'), `"on":\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  w:\n    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@${'c'.repeat(40)}\n`), 'other.yml: jobs.w.steps[0].uses: not an allowed action pinned to a commit of PINS'],
+];
+for (const [name, edit, part] of G1) {
+  test(`refused (049 G1): ${name}`, () => {
+    const r = lintCopy(edit);
+    assert.equal(r.code, 1, `${name}: ${r.err}`);
+    assert.ok(r.err.includes(part), `${name}: wants ${part}\n${r.err}`);
+  });
+}
+
+test('allowed (049 G1): an other.yml with the pinned checkout', () => {
+  const r = lintCopy((d) => writeFileSync(join(d, 'other.yml'), `"on":\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  w:\n    runs-on: macos-15\n    steps:\n      - uses: ${CHECKOUT}\n`));
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, 'workflow-lint: 4 files ok\n');
+});
+
+// G2: the schedule reaches exactly verify, build, scan; never a tag-only, write or TAP_TOKEN job.
+const RELEASE_DOC = parseYaml('release.yml');
+test('G2: release.yml triggers are the v* tag and main push, workflow_dispatch and the Mon/Thu schedule', () => {
+  assert.deepEqual(RELEASE_DOC.on, { push: { tags: ['v*'], branches: ['main'] }, workflow_dispatch: null, schedule: [{ cron: '37 4 * * 1,4' }] });
+  assert.equal(RELEASE_DOC.jobs['dry-cask'].if, DRY_IF_LINE.trim().slice('if: '.length));
+  assert.equal(RELEASE_DOC.jobs['dry-install-test'].if, DRY_IF_LINE.trim().slice('if: '.length));
+});
+const VERIFY_IF_LINE = "    if: github.repository == 'ofsazib/openconnect-ui'\n";
+const SCHEDULE_BLOCK = '  schedule:\n    - cron: "37 4 * * 1,4"\n';
+const G2 = [
+  ['cask if always()', replaceInJob('cask', PUSH_IF_LINE, '    if: always()\n'), ['release.yml: jobs.cask: schedule reaches a tag-only job', 'release.yml: jobs: schedule reaches [build, cask, scan, verify], not [build, scan, verify]']],
+  ['publish if removed', replaceInJob('publish', PUSH_IF_LINE, ''), ['release.yml: jobs.publish.if: ']],
+  ['cask and publish if removed', (d) => {
+    let t = RELEASE;
+    for (const job of ['cask', 'publish']) {
+      const [a, b] = jobSection(t, job);
+      t = t.slice(0, a) + t.slice(a, b).replace(PUSH_IF_LINE, '') + t.slice(b);
+    }
+    writeFileSync(join(d, 'release.yml'), t);
+  }, ['release.yml: jobs.publish: schedule reaches a tag-only job', 'release.yml: jobs.publish.permissions: schedule reaches a job with a write permission']],
+  ['install-test if VERIFY_IF (and cask, publish too)', (d) => {
+    let t = RELEASE;
+    for (const job of ['cask', 'publish', 'install-test']) {
+      const [a, b] = jobSection(t, job);
+      t = t.slice(0, a) + t.slice(a, b).replace(PUSH_IF_LINE, VERIFY_IF_LINE) + t.slice(b);
+    }
+    writeFileSync(join(d, 'release.yml'), t);
+  }, ['release.yml: jobs.install-test: schedule reaches a tag-only job', 'release.yml: jobs.install-test: push-main reaches a tag-only job']],
+  ['tap and its needs if VERIFY_IF', (d) => {
+    let t = RELEASE;
+    for (const job of ['cask', 'publish', 'install-test', 'tap']) {
+      const [a, b] = jobSection(t, job);
+      t = t.slice(0, a) + t.slice(a, b).replace(PUSH_IF_LINE, VERIFY_IF_LINE) + t.slice(b);
+    }
+    writeFileSync(join(d, 'release.yml'), t);
+  }, ['release.yml: jobs.tap: schedule reaches the TAP_TOKEN job', 'release.yml: jobs.tap: schedule reaches a tag-only job']],
+  ["dry-cask if github.event_name != 'pull_request' (reaches the schedule)", replaceInJob('dry-cask', DRY_IF_LINE, "    if: github.event_name != 'pull_request'\n"), ["release.yml: jobs.dry-cask.if: \"github.event_name != 'pull_request'\" is not in IF_EVENTS"]],
+  ['dry-cask if DISPATCH_IF (the push of main no longer install-tests)', replaceInJob('dry-cask', DRY_IF_LINE, DISPATCH_IF_LINE), ['release.yml: jobs.dry-cask.if: must be exactly', 'release.yml: jobs: push-main reaches [build, scan, verify], not [build, dry-cask, dry-install-test, scan, verify]']],
+  ['a second cron', replaceOnce(SCHEDULE_BLOCK, `${SCHEDULE_BLOCK}    - cron: "0 0 * * *"\n`), [RELEASE_ON_LINE]],
+  ['another cron', replaceOnce(SCHEDULE_BLOCK, '  schedule:\n    - cron: "37 4 * * 1"\n'), [RELEASE_ON_LINE]],
+  ['the schedule removed', replaceOnce(SCHEDULE_BLOCK, ''), [RELEASE_ON_LINE]],
+];
+for (const [name, edit, parts] of G2) {
+  test(`refused (049 G2): ${name}`, () => {
+    const r = lintCopy(edit);
+    assert.equal(r.code, 1, `${name}: ${r.err}`);
+    for (const part of parts) assert.ok(r.err.includes(part), `${name}: wants ${part}\n${r.err}`);
+  });
+}
+
+// G3: check.yml's app and coverage equal APP / COVERAGE.
+const APP_MSG = "the app job must equal the lint's APP";
+const COV_MSG = "the coverage job must equal the lint's COVERAGE";
+const SAVE_IF = "          save-if: ${{ github.ref == 'refs/heads/dev' }}\n";
+/** An edit of check.yml inside job `job` (app or coverage) replacing `from` (once there) with `to`. */
+const inCheckJob = (job, from, to) => (d) => {
+  const start = CHECK.indexOf(`  ${job}:\n`);
+  const end = job === 'app' ? CHECK.indexOf('  coverage:\n') : CHECK.length;
+  const sec = CHECK.slice(start, end);
+  assert.equal(sec.split(from).length - 1, 1, `the anchor must occur once in ${job}: ${from}`);
+  writeFileSync(join(d, 'check.yml'), CHECK.slice(0, start) + sec.replace(from, to) + CHECK.slice(end));
+};
+const G3 = [];
+for (const [job, msg, cacheAt, installAt] of [['app', APP_MSG, 4, 2], ['coverage', COV_MSG, 4, 3]]) {
+  const p = `check.yml: jobs.${job}`;
+  G3.push(
+    [`${job}: save-if removed (saves on a pull request)`, inCheckJob(job, SAVE_IF, ''), `${p}.steps[${cacheAt}].with.save-if: ${msg}`],
+    [`${job}: save-if true`, inCheckJob(job, SAVE_IF, '          save-if: true\n'), `${p}.steps[${cacheAt}].with.save-if: ${msg}`],
+    [`${job}: save-if any ref but main`, inCheckJob(job, SAVE_IF, "          save-if: ${{ github.ref != 'refs/heads/main' }}\n"), `${p}.steps[${cacheAt}].with.save-if: ${msg}`],
+    [`${job}: save-if on pull_request`, inCheckJob(job, SAVE_IF, "          save-if: ${{ github.event_name == 'pull_request' }}\n"), `${p}.steps[${cacheAt}].with.save-if: ${msg}`],
+    [`${job}: cache-bin true`, inCheckJob(job, '          cache-bin: "false"\n', '          cache-bin: "true"\n'), `${p}.steps[${cacheAt}].with.cache-bin: ${msg}`],
+    [`${job}: rust-cache at another commit`, inCheckJob(job, 'Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0', `Swatinem/rust-cache@${'a'.repeat(40)}`), `${p}.steps[${cacheAt}].uses: ${msg}`],
+    [`${job}: fallback removed`, inCheckJob(job, '          fallback: none\n', ''), `${p}.steps[${installAt}].with.fallback: ${msg}`],
+    [`${job}: fallback cargo-install`, inCheckJob(job, '          fallback: none\n', '          fallback: cargo-install\n'), `${p}.steps[${installAt}].with.fallback: ${msg}`],
+    [`${job}: fallback cargo-binstall`, inCheckJob(job, '          fallback: none\n', '          fallback: cargo-binstall\n'), `${p}.steps[${installAt}].with.fallback: ${msg}`],
+    [`${job}: checksum false`, inCheckJob(job, '          fallback: none\n', '          fallback: none\n          checksum: false\n'), `${p}.steps[${installAt}].with.checksum: ${msg}`],
+    [`${job}: continue-on-error on the install step`, inCheckJob(job, '          fallback: none\n', '          fallback: none\n        continue-on-error: true\n'), `${p}.steps[${installAt}].continue-on-error: ${msg}`],
+    [`${job}: a literal tool list`, inCheckJob(job, '          tool: ${{ steps.tools.outputs.tools }}\n', '          tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.2\n'), `${p}.steps[${installAt}].with.tool: ${msg}`],
+    [`${job}: install-action at another commit`, inCheckJob(job, 'taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6', `taiki-e/install-action@${'b'.repeat(40)}`), `${p}.steps[${installAt}].uses: ${msg}`],
+    [`${job}: a token input on install-action`, inCheckJob(job, '          fallback: none\n', '          fallback: none\n          github-token: x\n'), `${p}.steps[${installAt}].with.github-token: ${msg}`],
+    [`${job}: timeout 45`, inCheckJob(job, '    timeout-minutes: 60\n', '    timeout-minutes: 45\n'), `${p}.timeout-minutes: ${msg}`],
+    [`${job}: timeout removed`, inCheckJob(job, '    timeout-minutes: 60\n', ''), `${p}.timeout-minutes: ${msg}`],
+    [`${job}: TAP_TOKEN in a job env`, inCheckJob(job, '    timeout-minutes: 60\n', '    timeout-minutes: 60\n    env:\n      T: ${{ secrets.TAP_TOKEN }}\n'), `${p}.env.T: expression refused`],
+  );
+}
+const MC = ['make', 'check'].join(' ');
+G3.push(
+  ['app: the tool list of coverage', inCheckJob('app', 'node scripts/ci-tools.mjs app', 'node scripts/ci-tools.mjs coverage'), `check.yml: jobs.app.steps[1].run: ${APP_MSG}`],
+  ['coverage: the tool list of app', inCheckJob('coverage', 'node scripts/ci-tools.mjs coverage', 'node scripts/ci-tools.mjs app'), `check.yml: jobs.coverage.steps[2].run: ${COV_MSG}`],
+  ['app: make host-tools in place of host-tools-ci (cargo install)', inCheckJob('app', 'run: make host-tools-ci', 'run: make host-tools'), `check.yml: jobs.app.steps[3].run: ${APP_MSG}`],
+  ['app: a cargo install step', inCheckJob('app', `      - name: ${MC} (includes security)\n`, `      - run: cargo install --locked cargo-nextest@0.9.152\n      - name: ${MC} (includes security)\n`), `check.yml: jobs.app.steps[5].name: ${APP_MSG}`],
+  ['app: permissions contents: write', inCheckJob('app', '    timeout-minutes: 60\n', '    timeout-minutes: 60\n    permissions:\n      contents: write\n'), `check.yml: jobs.app.permissions: ${APP_MSG}`],
+  ['app: permissions id-token: write', inCheckJob('app', '    timeout-minutes: 60\n', '    timeout-minutes: 60\n    permissions:\n      contents: read\n      id-token: write\n'), `check.yml: jobs.app.permissions: ${APP_MSG}`],
+  ['app: persist-credentials removed', inCheckJob('app', '          persist-credentials: false\n', ''), `check.yml: jobs.app.steps[0].with.persist-credentials: ${APP_MSG}`],
+  ['app: needs coverage', inCheckJob('app', '    timeout-minutes: 60\n', '    timeout-minutes: 60\n    needs: [coverage]\n'), `check.yml: jobs.app.needs: ${APP_MSG}`],
+  ['coverage: actions: write', inCheckJob('coverage', '      contents: read\n', '      contents: read\n      actions: write\n'), `check.yml: jobs.coverage.permissions.actions: ${COV_MSG}`],
+  ['the app job removed', (d) => writeFileSync(join(d, 'check.yml'), CHECK.slice(0, CHECK.indexOf('  app:\n')) + CHECK.slice(CHECK.indexOf('  coverage:\n'))), 'check.yml: jobs.app: the app job is missing'],
+  ['a top-level contents: write', checkOnce('permissions:\n  contents: read\nconcurrency:', 'permissions:\n  contents: write\nconcurrency:'), "check.yml: permissions.contents: permission 'write'"],
+);
+for (const [name, edit, part] of G3) {
+  test(`refused (049 G3): ${name}`, () => {
+    const r = lintCopy(edit);
+    assert.equal(r.code, 1, `${name}: ${r.err}`);
+    assert.ok(r.err.includes(part), `${name}: wants ${part}\n${r.err}`);
+  });
+}
+
+test('G3: the real check.yml: app and coverage restore the Rust cache and save it only on dev, with no cargo install', () => {
+  for (const job of ['app', 'coverage']) {
+    const steps = CHECK_DOC.jobs[job].steps;
+    const cache = steps.find((st) => String(st.uses).startsWith('Swatinem/rust-cache@'));
+    assert.deepEqual(cache.with, { 'cache-bin': 'false', 'save-if': "${{ github.ref == 'refs/heads/dev' }}" });
+    const install = steps.find((st) => String(st.uses).startsWith('taiki-e/install-action@'));
+    assert.deepEqual(install.with, { tool: '${{ steps.tools.outputs.tools }}', fallback: 'none' });
+    assert.equal(steps.find((st) => st.id === 'tools').run, `node scripts/ci-tools.mjs ${job} >> "$GITHUB_OUTPUT"`);
+    for (const st of steps) assert.ok(!String(st.run ?? '').includes('cargo install') && st.run !== 'make host-tools', `${job}: ${st.run}`);
+    assert.equal(CHECK_DOC.jobs[job]['timeout-minutes'], 60);
+  }
+});
+
+// F2 (plan review): the tap job's homebrew-tap checkout keeps its persisted credential.
+const TAP_CHECKOUT = `          repository: ofsazib/homebrew-tap\n          token: \${{ secrets.TAP_TOKEN }}\n          path: tap\n`;
+test('F2: the tap job\'s homebrew-tap checkout has exactly repository, token and path', () => {
+  const st = RELEASE_DOC.jobs.tap.steps.find((x) => x.with?.repository === 'ofsazib/homebrew-tap');
+  assert.deepEqual(Object.keys(st.with).sort(), ['path', 'repository', 'token']);
+  assert.equal(st.uses, CHECKOUT);
+});
+const F2 = [
+  ['persist-credentials: false', replaceInJob('tap', TAP_CHECKOUT, `${TAP_CHECKOUT}          persist-credentials: false\n`)],
+  ['persist-credentials: true written out', replaceInJob('tap', TAP_CHECKOUT, `${TAP_CHECKOUT}          persist-credentials: true\n`)],
+  ['a test-defined input', replaceInJob('tap', TAP_CHECKOUT, `${TAP_CHECKOUT}          ocui-test-input: x\n`)],
+  ['path removed', replaceInJob('tap', TAP_CHECKOUT, TAP_CHECKOUT.replace('          path: tap\n', ''))],
+];
+for (const [name, edit] of F2) {
+  test(`refused (049 F2): the homebrew-tap checkout with ${name}`, () => {
+    const r = lintCopy(edit);
+    assert.equal(r.code, 1, `${name}: ${r.err}`);
+    assert.ok(r.err.includes('release.yml: jobs.tap.steps[2].with: the homebrew-tap checkout must have exactly repository, token and path'), r.err);
+  });
+}

@@ -378,7 +378,7 @@ measures 30 s + 60 s. Measure with no Tunnel up and the app not running (a secon
 ### Make targets
 
 `make help` lists them: `help`, `fmt`, `lint`, `typecheck`, `test`, `test-related`, `security`,
-`security-db`, `check`, `preflight`, `tools-up`, `tools-down`, `x`, `dev`, `host-tools`, `build`,
+`security-db`, `check`, `preflight`, `tools-up`, `tools-down`, `x`, `dev`, `host-tools`, `host-tools-ci`, `build`,
 `bundle`, `perf`, `sign`, `notarize`, `dmg`, `release`, `release-adhoc`, `helper-install`, `helper-uninstall`, `it`. `make check` (fmt check, clippy, cargo check on the host and for
 `x86_64-apple-darwin`, tests with coverage, security) must pass before every push.
 

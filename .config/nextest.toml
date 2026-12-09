@@ -15,10 +15,10 @@ filter = "binary(tray_quit)"
 threads-required = "num-test-threads"
 
 # Task 044: five script-driven tests that pass alone in 14–63 s but run past the 120 s default
-# under `make check` (llvm-cov instrumented, every test thread busy). Each gets 60 s × 5 = 300 s,
-# a finite budget (a hung test is still killed); no other test's budget changes.
-# `ocui_test_support::budget`'s `slow_overrides` test checks these five are the only overrides
-# with a `slow-timeout`, each with a finite `terminate-after`.
+# under `make check` (llvm-cov instrumented, every test thread busy); task 049 adds a sixth. Each
+# gets 60 s × 5 = 300 s, a finite budget (a hung test is still killed); no other test's budget
+# changes. `ocui_test_support::budget`'s `slow_overrides` test checks these six are the only
+# overrides with a `slow-timeout`, each with a finite `terminate-after`.
 
 # check_release_item_15: one fixture .app edit (codesign, install_name_tool, cc) and one full
 # check-release.sh run per row; 46 s alone.
@@ -49,4 +49,12 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # new executable on its first run); 14 s alone.
 [[profile.default.overrides]]
 filter = "binary_id(agent::perf_check) & test(=perf_needs_a_gui_session)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# refused_dns_env_never_runs_vpnc_script (task 049): 84 refused-input rows, each run under sh -c
+# and dash (168 wrapper runs), each in a new temp dir with a new wrapper copy and fake
+# vpnc-script; check.yml run 48115929124 took 118.2 s in the app job and was killed at 120 s in
+# the coverage job.
+[[profile.default.overrides]]
+filter = "binary_id(helper::vpnc_wrapper) & test(=refused_dns_env_never_runs_vpnc_script)"
 slow-timeout = { period = "60s", terminate-after = 5 }
