@@ -201,3 +201,43 @@ test('make it passes the copy\'s bin/openconnect', () => {
   const r = run('make', ['-n', 'it']);
   assert.ok(r.out.includes('--openconnect "/Library/PrivilegedHelperTools/$id/openconnect/bin/openconnect"'), r.out);
 });
+
+// Task 049 (R4, AC 2): CI installs the cargo tools as prebuilt binaries and runs make host-tools-ci
+// for the rest; read from make's own dry-run output (`make -n`; `$(MAKE)` lines recurse under -n).
+const CARGO_TOOLS = ['cargo-nextest', 'cargo-llvm-cov', 'cargo-audit', 'cargo-deny', 'bacon'];
+/** The recipe lines `make -n <target>` prints, trimmed. */
+function dryRun(target) {
+  const r = run('make', ['-n', target]);
+  assert.equal(r.code, 0, r.err);
+  return r.out.split('\n').map((l) => l.trim()).filter(Boolean);
+}
+
+test('make -n host-tools-ci: no cargo install; the toolchain, brew, pipx, the version check, then security-db', () => {
+  const lines = dryRun('host-tools-ci');
+  assert.deepEqual(lines.filter((l) => /\bcargo install\b/.test(l)), []);
+  const at = (needle) => lines.findIndex((l) => l.includes(needle));
+  const order = ['rustup toolchain install', 'brew install gitleaks osv-scanner', 'pipx install --force semgrep==', 'bash scripts/check-tools.sh rust cargo-nextest cargo-llvm-cov cargo-audit cargo-deny gitleaks osv-scanner semgrep node', 'bash scripts/app-security.sh fetch'];
+  for (const n of order) assert.ok(at(n) >= 0, `${n}\n${lines.join('\n')}`);
+  for (let i = 1; i < order.length; i++) assert.ok(at(order[i - 1]) < at(order[i]), `${order[i - 1]} before ${order[i]}`);
+  assert.ok(!lines.some((l) => l.includes('check-tools.sh') && l.includes('bacon')), 'host-tools-ci checks no bacon');
+});
+
+test('make -n host-tools: the five cargo installs at their pins, then host-tools-ci, then the bacon check', () => {
+  const lines = dryRun('host-tools');
+  const installs = lines.filter((l) => l.startsWith('cargo install --locked '));
+  const pins = spawnSync('bash', ['-c', 'source tools.versions; echo "$CARGO_NEXTEST_VERSION $CARGO_LLVM_COV_VERSION $CARGO_AUDIT_VERSION $CARGO_DENY_VERSION $BACON_VERSION"'], { cwd: ROOT, encoding: 'utf8' }).stdout.trim().split(' ');
+  assert.deepEqual(installs, CARGO_TOOLS.map((t, i) => `cargo install --locked ${t}@${pins[i]}`));
+  const lastInstall = lines.lastIndexOf(installs.at(-1));
+  const brew = lines.findIndex((l) => l.includes('brew install gitleaks osv-scanner'));
+  const bacon = lines.findIndex((l) => l === 'bash scripts/check-tools.sh bacon');
+  assert.ok(lastInstall >= 0 && brew > lastInstall && bacon > brew, lines.join('\n'));
+});
+
+test('make help and .PHONY list host-tools-ci', () => {
+  const r = run('make', ['-s', 'help']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^ {2}host-tools-ci /m);
+  const db = run('make', ['-pn', 'help']);
+  const phony = db.out.split('\n').find((l) => l.startsWith('.PHONY:'));
+  assert.ok(phony && phony.split(/\s+/).includes('host-tools-ci'), phony);
+});

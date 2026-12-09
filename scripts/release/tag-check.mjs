@@ -19,7 +19,10 @@
 //   - workflow_dispatch (the dry run, which publishes nothing): only that every workspace member
 //     has one and the same version, an X.Y.Z of scripts/lib/semver.mjs (else exit 1); --ref may be
 //     any non-empty ref and is not checked against the version or main; prints `version=X.Y.Z`;
-//   - any other event → exit 2 `--event '<e>' is not push or workflow_dispatch`.
+//   - schedule (task 049: the keep-warm run; GitHub runs a schedule on the default branch, main):
+//     only with --ref refs/heads/main (any other ref → exit 2 `a scheduled run of <ref> is not
+//     main`), then the workspace version only, as workflow_dispatch;
+//   - any other event → exit 2 `--event '<e>' is not push, schedule or workflow_dispatch`.
 // Exit 2: wrong arguments (a missing, repeated or unknown flag; a --ref not under refs/tags/).
 import { execFileSync } from 'node:child_process';
 import { compare, format, parseVersion } from '../lib/semver.mjs';
@@ -32,7 +35,7 @@ function die(code, message) {
 const USAGE =
   'usage: node scripts/release/tag-check.mjs --ref <refs/tags/vX.Y.Z> --main <ref>\n' +
   '       node scripts/release/tag-check.mjs newest --ref <refs/tags/vX.Y.Z>\n' +
-  '       node scripts/release/tag-check.mjs verify --event <push|workflow_dispatch> --ref <ref> --main <ref>';
+  '       node scripts/release/tag-check.mjs verify --event <push|schedule|workflow_dispatch> --ref <ref> --main <ref>';
 
 function parseArgs(argv, allowed) {
   const out = {};
@@ -117,7 +120,8 @@ if (argv[0] === 'verify') {
   const { '--event': event, '--ref': ref, '--main': main } = parseArgs(argv.slice(1), ['--event', '--ref', '--main']);
   if (event === 'push' && ref.startsWith('refs/tags/')) tagCheck(ref, main);
   if (event === 'push' && ref !== 'refs/heads/main') die(2, `tag-check: a push of ${ref} is not a v* tag or main`);
-  if (event !== 'workflow_dispatch' && event !== 'push') die(2, `tag-check: --event '${event}' is not push or workflow_dispatch`);
+  if (event === 'schedule' && ref !== 'refs/heads/main') die(2, `tag-check: a scheduled run of ${ref} is not main`);
+  if (!['push', 'schedule', 'workflow_dispatch'].includes(event)) die(2, `tag-check: --event '${event}' is not push, schedule or workflow_dispatch`);
   if (ref === '') die(2, USAGE);
   const ws = workspaceVersion();
   const v = parseVersion(ws);

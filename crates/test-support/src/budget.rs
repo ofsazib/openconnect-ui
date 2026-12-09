@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 
 /// The time nextest gives one test without its own override (`.config/nextest.toml`:
 /// `slow-timeout` period 30 s × `terminate-after` 4; `per_test_matches_nextest_config` parses
-/// the file). The five tests in the file's `slow-timeout` overrides get 60 s × 5 (task 044);
-/// none of them uses these bounds.
+/// the file). The six tests in the file's `slow-timeout` overrides get 60 s × 5 (tasks 044 and
+/// 049); none of them uses these bounds.
 pub const PER_TEST: Duration = Duration::from_secs(120);
 
 /// One kill-switch operation's budget under the Helper's `Test` config.
@@ -247,14 +247,16 @@ mod tests {
         assert_eq!(Duration::from_secs(secs * times), PER_TEST);
     }
 
-    /// The only filters a `slow-timeout` override in `.config/nextest.toml` may have (task 044):
-    /// the five script-driven tests that run past [`PER_TEST`] under `make check`.
-    const SLOW_OVERRIDE_FILTERS: [&str; 5] = [
+    /// The only filters a `slow-timeout` override in `.config/nextest.toml` may have (tasks 044
+    /// and 049): the six script-driven tests that run past [`PER_TEST`] under `make check` or the
+    /// CI coverage job.
+    const SLOW_OVERRIDE_FILTERS: [&str; 6] = [
         "binary_id(agent::release_check) & test(=check_release_item_15)",
         "binary_id(agent::release_check) & test(=check_release_refuses_a_release_helper_without_a_matching_team_id)",
         "binary_id(helper::install_script) & test(=socket_dir_shapes_on_install_and_uninstall)",
         "binary_id(helper::openconnect_bundle) & test(=bundle_openconnect_dylib_cap)",
         "binary_id(agent::perf_check) & test(=perf_needs_a_gui_session)",
+        "binary_id(helper::vpnc_wrapper) & test(=refused_dns_env_never_runs_vpnc_script)",
     ];
 
     /// The filters of the default profile's overrides that set a `slow-timeout`. Each such
@@ -311,10 +313,10 @@ mod tests {
         Ok(filters)
     }
 
-    /// The workspace's slow-timeout overrides are exactly the five listed tests, each once, each
+    /// The workspace's slow-timeout overrides are exactly the six listed tests, each once, each
     /// bounded at 60 s × 5.
     #[test]
-    fn slow_overrides_are_the_five_bounded_ones() {
+    fn slow_overrides_are_the_six_bounded_ones() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.config/nextest.toml");
         let doc: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
         let mut got = slow_overrides(&doc).unwrap();
