@@ -92,7 +92,10 @@ SSO); openconnect ⇄ gateway (TLS/DTLS); Agent ⇄ Keychain; Agent ⇄ `profile
   The Homebrew cask's `postflight_steps` runs the same bundled `install.sh` under sudo (task 048,
   spec A7) with no argument: the allowed uid is `SUDO_UID`, which sudo sets to the uid of the user
   running brew (helper-install.sh refuses 0); `#!/bin/bash -p` and `env -i` keep the caller's
-  environment (`sudo -E`) away from root's bash and from helper-install.sh. The release jobs check
+  environment (`sudo -E`) away from root's bash and from helper-install.sh. Its result marker
+  `{{temp}}/ocui-helper-installed` is removed by two user-level `remove` steps, before install.sh
+  and last (task 048.01); the source check allows `remove` only with that literal path and no
+  keyword. The release jobs check
   the rendered cask in two layers: its Ruby source, parsed by Prism, holds only a closed list of
   DSL calls with literal arguments (`scripts/release/cask-source-check.rb`; no `caveats`, no Ruby
   outside the `cask` block, no `depends_on cask:`), and Homebrew's JSON form of it holds exactly

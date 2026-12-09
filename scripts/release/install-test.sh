@@ -34,6 +34,14 @@
 #         helper-install.sh fails (exit 1) before it writes any Helper file, so `brew install` still exits 0,
 #         prints the fallback line and not the success line, and installs no Helper; the planted
 #         file and the app are then removed
+#   048.01 prints the Homebrew version and HOMEBREW_TEMP; plants a stale marker at
+#         $HOMEBREW_TEMP/ocui-helper-installed before the first install and before the fallback
+#         install; after each brew install / reinstall checks that no marker exists at that path
+#         or in $HOMEBREW_TEMP/cask-openconnect-ui-*/. Which of the two is the cask's {{temp}}
+#         depends on Homebrew: a Homebrew without Cask#temp (before 7.0.10) uses HOMEBREW_TEMP
+#         itself ("shared", printed); a later one a fresh $HOMEBREW_TEMP/cask-openconnect-ui-*
+#         dir per operation ("per-op"), where the planted file is not the marker, so it is
+#         removed after each check
 # Exit: 0 every check passed; 1 a check failed; 2 usage or not in GitHub Actions.
 set -uo pipefail
 
@@ -122,14 +130,41 @@ helper_answers() {
 # (the dry run's cask is local-cask.mjs's copy, with its url line replaced).
 check "cask source check" brew ruby "${BASH_SOURCE[0]%/*}/cask-source-check.rb" "$cask"
 
+# Task 048.01: where the cask's {{temp}} marker lands on this runner's Homebrew.
+BREW_TMP=$(brew ruby -e 'print HOMEBREW_TEMP') || { echo "install-test: HOMEBREW_TEMP: FAILED" >&2; exit 1; }
+TEMP_MODE=$(brew ruby -e 'require "cask/cask"; print(Cask::Cask.method_defined?(:temp) ? "per-op" : "shared")') ||
+	{ echo "install-test: temp mode: FAILED" >&2; exit 1; }
+MARKER="$BREW_TMP/ocui-helper-installed"
+echo "install-test: $(brew --version | head -n 1), HOMEBREW_TEMP $BREW_TMP, {{temp}} $TEMP_MODE"
+plant_marker() { printf 'stale\n' >"$MARKER"; }
+# True when no marker is left at $MARKER (shared mode) or in a per-operation temp dir.
+marker_gone() {
+	local p left=0
+	shopt -s nullglob
+	for p in "$MARKER" "$BREW_TMP"/cask-openconnect-ui-*/ocui-helper-installed; do
+		if [ "$p" = "$MARKER" ] && [ "$TEMP_MODE" = per-op ]; then
+			continue
+		fi
+		if [ -e "$p" ] || [ -L "$p" ]; then
+			echo "install-test: left: $p" >&2
+			left=1
+		fi
+	done
+	shopt -u nullglob
+	[ "$TEMP_MODE" = shared ] || rm -f "$MARKER"
+	[ $left -eq 0 ]
+}
+
 # Local tap ofsazib/tap holding the rendered cask.
 step "local tap" brew tap-new --no-git ofsazib/tap
 tap_dir=$(brew --repository ofsazib/tap) || exit 1
 step "local tap" mkdir -p "$tap_dir/Casks"
 step "local tap" cp "$cask" "$tap_dir/Casks/openconnect-ui.rb"
 
-# AC 4: install.
+# AC 4: install (task 048.01: over a stale marker).
+step "plant a leftover marker" plant_marker
 step "brew install" brew_logged install --cask ofsazib/tap/openconnect-ui
+check "no marker after install" marker_gone
 check "app in /Applications" test -d "$APP"
 check "no quarantine attribute" no_quarantine
 
@@ -145,6 +180,7 @@ step "Helper install" sudo /bin/bash "$APP/Contents/Resources/helper/install.sh"
 check "Helper installed" test -e "/Library/LaunchDaemons/$id.helper.plist"
 check "Helper answers after the app's install.sh" helper_answers
 step "brew reinstall" brew_logged reinstall --cask ofsazib/tap/openconnect-ui
+check "no marker after reinstall" marker_gone
 check "reinstall printed the Helper installed line" said "$OK_LINE"
 check "reinstall printed no fallback line" not_said "$FALLBACK_LINE"
 check "Helper answers after the reinstall" helper_answers
@@ -173,6 +209,7 @@ check "Keychain item kept" keychain_item
 
 # AC 7: zap.
 step "brew reinstall" brew install --cask ofsazib/tap/openconnect-ui
+check "no marker after the second install" marker_gone
 step "brew uninstall --zap" brew uninstall --zap --cask openconnect-ui
 check "settings removed" test ! -e "$SETTINGS"
 check "logs removed" test ! -e "$LOGS"
@@ -180,7 +217,9 @@ check "Keychain item removed" sh -c "! security find-generic-password -s '$id' -
 
 # Task 048 fallback: install.sh fails (a file where helper-install.sh needs /Library/Logs/<id>).
 step "plant a file at the log directory" sudo sh -c "rm -rf '/Library/Logs/$id' && touch '/Library/Logs/$id'"
+step "plant a leftover marker (fallback)" plant_marker
 step "brew install (fallback)" brew_logged install --cask ofsazib/tap/openconnect-ui
+check "no marker after the fallback install" marker_gone
 check "cask printed the fallback line" said "$FALLBACK_LINE"
 check "cask printed no Helper installed line" not_said "$OK_LINE"
 check "no Helper after the fallback" test ! -e "/Library/LaunchDaemons/$id.helper.plist"
