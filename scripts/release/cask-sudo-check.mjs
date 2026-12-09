@@ -15,8 +15,9 @@
 // `variations.<tag>.artifacts`, must hold exactly one each of these four, nothing else:
 //   app               {app: ["OpenConnect UI.app"], target: <absolute path ending
 //                     /OpenConnect UI.app, no . or .. segment>}
-//   postflight_steps  equal to POSTFLIGHT (the template block's JSON: the quarantine removal, the
-//                     bundle's install.sh under sudo with no argument, the two result lines)
+//   postflight_steps  equal to POSTFLIGHT (the template block's JSON: the marker removal, the
+//                     quarantine removal, the bundle's install.sh under sudo with no argument, the
+//                     two result lines, the marker removal; task 048.01)
 //   uninstall         equal to [{launchctl: "<id>.helper", quit: "<id>",
 //                     script: {executable: "<app target>/Contents/Resources/helper/uninstall.sh",
 //                     sudo: true}}]
@@ -36,9 +37,11 @@ const VARIATION_KEYS = ['url', 'sha256', 'depends_on', 'artifacts'];
 const DEPENDS_ON_KEYS = ['macos'];
 const INSTALL_SH = '{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh';
 const MARKER = '{{temp}}/ocui-helper-installed';
+const REMOVE_MARKER = { paths: [{ path: MARKER }], type: 'remove' };
 const POSTFLIGHT = [
   {
     steps: [
+      REMOVE_MARKER,
       { command: { path: '/usr/bin/xattr' }, type: 'run', args: ['-dr', 'com.apple.quarantine', '{{appdir}}/OpenConnect UI.app'] },
       {
         command: { path: INSTALL_SH },
@@ -62,9 +65,15 @@ const POSTFLIGHT = [
         type: 'run',
         args: ['OpenConnect UI: Helper not installed; the app will ask for your administrator password at next launch.'],
       },
+      REMOVE_MARKER,
     ],
   },
 ];
+
+/** POSTFLIGHT in one line, for the refusal message: each step's type, then its command or paths, `sudo` when set. */
+const POSTFLIGHT_SUMMARY = POSTFLIGHT[0].steps
+  .map((st) => [st.type, st.command ? st.command.path : st.paths.map((p) => p.path).join(' '), st.sudo ? 'sudo' : ''].filter(Boolean).join(' '))
+  .join(', ');
 
 function die(code, why) {
   process.stderr.write(`${why}\n`);
@@ -165,7 +174,7 @@ function checkArtifacts(where, list) {
   }
 
   if (!isDeepStrictEqual(found.postflight_steps.postflight_steps, POSTFLIGHT)) {
-    refuse(`${where}: postflight_steps is not the pinned block (xattr, install.sh under sudo with no argument, the two result lines)`);
+    refuse(`${where}: postflight_steps is not the pinned block (${POSTFLIGHT_SUMMARY})`);
   }
 
   const uninstall = [{ launchctl: `${id}.helper`, quit: id, script: { executable: `${target}/Contents/Resources/helper/uninstall.sh`, sudo: true } }];

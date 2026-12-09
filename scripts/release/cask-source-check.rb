@@ -18,6 +18,8 @@
 # block on a call that has none, `BEGIN`, a `caveats` or `preflight_steps` stanza, `depends_on
 # cask:` — is refused. The values of the root-capable stanzas (app, postflight_steps, uninstall,
 # zap, depends_on) are pinned separately by cask-sudo-check.mjs on Homebrew's JSON form.
+# remove in postflight_steps: exactly one positional plain string literal equal to MARKER
+# ("{{temp}}/ocui-helper-installed"), no keyword, no splat, no block, not inside a guard (task 048.01).
 # Prints `cask-source-check: ok` once when every file passes; else one line per refused file,
 # `cask-source-check: <file>: <line>: <reason>`, on stderr. Exit: 0 ok; 1 a refused file;
 # 2 usage, an unreadable file or no Prism.
@@ -30,6 +32,9 @@ rescue LoadError
 end
 
 TOKEN = "openconnect-ui"
+
+# The one path `remove` may name: the postflight's result marker (task 048.01).
+MARKER = "{{temp}}/ocui-helper-installed"
 
 # The names a string may interpolate (Homebrew's cask DSL readers).
 INTERPOLATED = %i[version arch appdir].freeze
@@ -64,6 +69,7 @@ CALLS = {
     depends_on: [[], %i[macos], nil],
   },
   steps:      {
+    remove:             [[:marker], [], nil],
     run:                [[:str], %i[args sudo must_succeed stdout_path print_stdout], nil],
     if_path_exists:     [[:str], [], :guarded],
     unless_path_exists: [[:str], [], :guarded],
@@ -161,6 +167,10 @@ def check_call(node, context)
   args.zip(positional).each do |arg, kind|
     if kind == :sym
       refuse(arg, "#{node.name}: #{arg.type} is not a symbol") unless arg.is_a?(Prism::SymbolNode)
+    elsif kind == :marker
+      unless arg.is_a?(Prism::StringNode) && arg.unescaped == MARKER
+        refuse(arg, "#{node.name}: the path is not #{MARKER.inspect}")
+      end
     else
       check_string(arg)
     end

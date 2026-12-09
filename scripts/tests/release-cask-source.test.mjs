@@ -49,6 +49,10 @@ function check(files, extraArgs = []) {
   }
 }
 
+const MARKER = '{{temp}}/ocui-helper-installed';
+const NOT_MARKER = `remove: the path is not ${JSON.stringify(MARKER)}`;
+/** The golden cask with `line` inserted as the first step of postflight_steps (task 048.01). */
+const inSteps = (line) => replaced('  postflight_steps do\n', `  postflight_steps do\n${line}\n`);
 /** The golden cask with `lines` inserted after the app line. */
 const withLines = (lines) => GOLDEN.replace(APP_LINE, `${APP_LINE}\n${lines}\n`);
 /** The golden cask with `from` replaced by `to` (from must be in it). */
@@ -148,6 +152,31 @@ const REFUSED = [
   ['run with a block', replaced('print_stdout: true\n    end\n    unless', 'print_stdout: true do\n      end\n    end\n    unless'), 'run: a block is not allowed'],
   ['a nested guard', replaced('    if_path_exists "{{temp}}/ocui-helper-installed" do\n', '    if_path_exists "{{temp}}/ocui-helper-installed" do\n      if_path_exists "/x" do\n      end\n'), 'guarded: if_path_exists is not allowed'],
   ['system_command in postflight_steps', replaced('  postflight_steps do\n', '  postflight_steps do\n    system_command "/x", sudo: true\n'), 'steps: system_command is not allowed'],
+  // Task 048.01 (§8b): `remove` takes exactly the literal marker path, no keyword, splat or block.
+  ['remove with sudo: true', inSteps(`    remove "${MARKER}", sudo: true`), 'remove: key sudo: takes no keys'],
+  ['remove with sudo: :if_needed', inSteps(`    remove "${MARKER}", sudo: :if_needed`), 'remove: key sudo: takes no keys'],
+  ['remove with recursive: true', inSteps(`    remove "${MARKER}", recursive: true`), 'remove: key recursive: takes no keys'],
+  ['remove with base: :temp', inSteps(`    remove "${MARKER}", base: :temp`), 'remove: key base: takes no keys'],
+  ['remove with symlink_target_contains:', inSteps(`    remove "${MARKER}", symlink_target_contains: "x"`), 'remove: key symlink_target_contains: takes no keys'],
+  ['remove another {{temp}} path', inSteps('    remove "{{temp}}/other"'), NOT_MARKER],
+  ['remove the marker by its /private/tmp path', inSteps('    remove "/private/tmp/ocui-helper-installed"'), NOT_MARKER],
+  ['remove the app', inSteps('    remove "{{appdir}}/OpenConnect UI.app"'), NOT_MARKER],
+  ['remove a glob', inSteps('    remove "{{temp}}/*"'), NOT_MARKER],
+  ['remove the marker with a glob suffix', inSteps(`    remove "${MARKER}*"`), NOT_MARKER],
+  ['remove a .. path', inSteps('    remove "{{temp}}/../ocui-helper-installed"'), NOT_MARKER],
+  ['remove an ENV-interpolated path', inSteps('    remove "#{ENV["TMPDIR"]}/ocui-helper-installed"'), NOT_MARKER],
+  ['remove ENV[...]', inSteps('    remove ENV["X"]'), NOT_MARKER],
+  ['remove an array of paths', inSteps(`    remove ["${MARKER}", "/etc/hosts"]`), NOT_MARKER],
+  ['remove a symbol', inSteps('    remove :marker'), NOT_MARKER],
+  ['remove with no argument', inSteps('    remove'), 'remove: 0 positional arguments; allowed 1'],
+  ['remove with two arguments', inSteps(`    remove "${MARKER}", "/etc/hosts"`), 'remove: 2 positional arguments; allowed 1'],
+  ['remove with a double splat', inSteps(`    remove "${MARKER}", **{ sudo: true }`), 'remove: assoc_splat_node is not a key: value pair'],
+  ['remove with a splat', inSteps(`    remove *["${MARKER}"]`), NOT_MARKER],
+  ['remove with a block argument', inSteps(`    remove "${MARKER}", &blk`), 'remove: a block is not allowed'],
+  ['remove with a block', inSteps(`    remove "${MARKER}" do\n    end`), 'remove: a block is not allowed'],
+  ['remove inside a guard', replaced('    if_path_exists "{{temp}}/ocui-helper-installed" do\n', `    if_path_exists "{{temp}}/ocui-helper-installed" do\n      remove "${MARKER}"\n`), 'guarded: remove is not allowed'],
+  ['remove at the cask level', withLines(`  remove "${MARKER}"`), 'cask: remove is not allowed'],
+  ['a test-defined step call', inSteps(`    ocui_test_remove "${MARKER}"`), 'steps: ocui_test_remove is not allowed'],
   // The file and the cask call.
   ['another token', replaced('cask "openconnect-ui" do', 'cask "other" do'), 'the statement is not cask "openconnect-ui" do ... end'],
   ['cask block parameters', replaced('cask "openconnect-ui" do', 'cask "openconnect-ui" do |c|'), 'the statement is not cask'],

@@ -25,6 +25,7 @@ cask "openconnect-ui" do
   app "OpenConnect UI.app"
 
   postflight_steps do
+    remove "{{temp}}/ocui-helper-installed"
     run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/OpenConnect UI.app"]
     if_path_exists "{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh" do
       run "{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh",
@@ -41,6 +42,7 @@ cask "openconnect-ui" do
                          "the app will ask for your administrator password at next launch."],
           print_stdout: true
     end
+    remove "{{temp}}/ocui-helper-installed"
   end
 
   uninstall launchctl: "dev.ofsazib.openconnect-ui.helper",
