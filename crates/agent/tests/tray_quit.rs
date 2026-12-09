@@ -171,9 +171,9 @@ fn agent_reports_tray_place_on_bar_after_a_crash() {
 /// Task 043.02.02, human-only: the item lands on the visible menu bar. It depends on macOS 26
 /// Control Center's record for the app that launched the test (task 043.02.01), so it runs only
 /// when opted in: `cargo nextest run -p agent --all-features --test tray_quit --run-ignored only`
-/// from a terminal launched from Finder, after the README's Troubleshooting reset.
+/// from a terminal launched from Finder, after the Troubleshooting reset in docs/user-guide.md.
 #[test]
-#[ignore = "needs the real menu bar; run from a Finder-launched terminal, see README"]
+#[ignore = "needs the real menu bar; run from a Finder-launched terminal, see docs/user-guide.md"]
 fn agent_reports_tray_place_on_the_real_menu_bar() {
     let home = tempfile::tempdir().unwrap();
     let (status, out, err) = tray_place_run(home.path());

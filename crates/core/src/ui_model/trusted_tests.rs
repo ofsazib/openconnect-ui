@@ -19,6 +19,7 @@ fn model() -> (UiModel, Instant) {
             id: id(),
             name: ProfileName::try_from("Work").unwrap(),
             auth: crate::profile::Auth::Password,
+            address: None,
         }],
         false,
         t0,

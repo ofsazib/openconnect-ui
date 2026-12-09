@@ -195,7 +195,8 @@ fn clear_history_needs_confirm() {
     s.update(done(req, HistoryOutcome::Cleared));
     let v = s.view().history;
     assert!(v.rows.is_empty());
-    assert_eq!(v.note, Some("No sessions yet"));
+    assert_eq!(v.empty_row, Some("No connections yet."));
+    assert_eq!(v.note, None);
     assert!(!v.clear_enabled);
 }
 
@@ -214,7 +215,8 @@ fn clear_enabled_states() {
         },
     ));
     assert!(!s.view().history.clear_enabled, "no rows");
-    assert_eq!(s.view().history.note, Some("No sessions yet"));
+    assert_eq!(s.view().history.empty_row, Some("No connections yet."));
+    assert_eq!(s.view().history.note, None);
     let req = one(s.update(SettingsMsg::Tab(SettingsTab::History)));
     s.update(done(req, three()));
     assert!(s.view().history.clear_enabled, "rows");
@@ -377,4 +379,66 @@ fn filters_for_new_messages() {
     s.update(SettingsMsg::History(HistoryMsg::ClearClicked));
     let clear = one(s.update(SettingsMsg::History(HistoryMsg::ConfirmClear)));
     assert_eq!(clear.job, HistoryJob::Clear, "read-only");
+}
+
+/// Task 045.03 (AC6, §13 State transitions): the table's empty row `No connections yet.` is set
+/// only for a loaded history with no record (also after a clear); the note is `None` then, and
+/// `History could not be read` for a failed or unavailable history.
+#[test]
+fn empty_row_only_when_loaded_empty() {
+    type Case = (&'static str, Option<&'static str>, Option<&'static str>);
+    let empty = || HistoryOutcome::Loaded {
+        records: Vec::new(),
+        skipped: 0,
+    };
+    let one_record = || HistoryOutcome::Loaded {
+        records: vec![(rec(P1, 0, 10, EndKind::Disconnected), 0)],
+        skipped: 0,
+    };
+    let mut cases: Vec<(Case, SettingsState)> = Vec::new();
+    // NotLoaded.
+    cases.push((("NotLoaded", None, None), loaded()));
+    // Loading.
+    let mut s = loaded();
+    let _ = one(s.update(SettingsMsg::Tab(SettingsTab::History)));
+    cases.push((("Loading", None, None), s));
+    // Loaded(0), Loaded(1), Failed, Unavailable.
+    for (name, outcome, want_row, want_note) in [
+        ("Loaded(0)", empty(), Some("No connections yet."), None),
+        ("Loaded(1)", one_record(), None, None),
+        (
+            "Failed",
+            HistoryOutcome::Failed(HistoryError::TooLarge),
+            None,
+            Some("History could not be read"),
+        ),
+        (
+            "Unavailable",
+            HistoryOutcome::Unavailable,
+            None,
+            Some("History could not be read"),
+        ),
+    ] {
+        let mut s = loaded();
+        let req = one(s.update(SettingsMsg::Tab(SettingsTab::History)));
+        s.update(done(req, outcome));
+        cases.push(((name, want_row, want_note), s));
+    }
+    // Cleared.
+    let (mut s, _) = with_rows();
+    s.update(SettingsMsg::History(HistoryMsg::ClearClicked));
+    let req = one(s.update(SettingsMsg::History(HistoryMsg::ConfirmClear)));
+    s.update(done(req, HistoryOutcome::Cleared));
+    cases.push((("Cleared", Some("No connections yet."), None), s));
+    assert_eq!(cases.len(), 7);
+    for ((name, want_row, want_note), s) in cases {
+        let v = s.view().history;
+        assert_eq!(v.empty_row, want_row, "{name}: empty row");
+        assert_eq!(v.note, want_note, "{name}: note");
+        assert_eq!(
+            v.empty_row.is_some(),
+            v.rows.is_empty() && want_row.is_some(),
+            "{name}"
+        );
+    }
 }

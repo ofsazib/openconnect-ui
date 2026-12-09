@@ -4,6 +4,8 @@
 use super::MenuId;
 use crate::hotkey::Shortcut;
 use crate::profile::ProfileId;
+use crate::settings_model::text::{CANCEL, CONNECT, DISCONNECT};
+use crate::traffic::Totals;
 
 /// The menu-bar icon (closed list, FR-MENU-001).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -81,6 +83,27 @@ pub struct View {
     /// Why the Profile list is empty: `Some` exactly when the `NoProfiles` item is in `items`
     /// (task 043).
     pub empty: Option<EmptyKind>,
+    /// What each listed Profile's popover row shows besides its menu label, in item order
+    /// (task 045.01).
+    pub profiles: Vec<ProfileInfo>,
+}
+
+/// A listed Profile's popover row (task 045.01): its plain label, the Default flag and its
+/// second line. `line` holds the server host and the username: it is drawn, never logged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileInfo {
+    /// The Profile.
+    pub id: ProfileId,
+    /// The row's visible text, written with the plain name (no `★`): `<name>` (the active row
+    /// too, task 045.04) or `Cancel reconnect <name>`.
+    pub shown: String,
+    /// The text drawn at the row's trailing edge: `Disconnect` on the active row, else `None`
+    /// (task 045.04).
+    pub trailing: Option<&'static str>,
+    /// Whether it is the Default Profile.
+    pub default: bool,
+    /// `<host> · <username>` (`text::profile_line`); `None` for an entry without an address.
+    pub line: Option<String>,
 }
 
 /// Why the Profile list is empty (closed list, task 043).
@@ -123,6 +146,61 @@ pub struct Switch {
     pub enabled: bool,
     /// The item a flip clicks.
     pub target: Option<MenuId>,
+    /// The visible verb: `Cancel` on the reconnecting Profile's row, `Disconnect` on any other
+    /// on target, `Connect` off (task 045.02).
+    pub verb: SwitchVerb,
+}
+
+/// The card switch's visible verb (closed list, task 045.02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchVerb {
+    /// The switch is off.
+    Connect,
+    /// The switch is on (a Tunnel or a sign-in).
+    Disconnect,
+    /// The switch is on the reconnecting Profile's `Cancel reconnect` item.
+    Cancel,
+}
+
+impl SwitchVerb {
+    /// The visible text: `Connect`, `Disconnect` or `Cancel`.
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::Connect => CONNECT,
+            Self::Disconnect => DISCONNECT,
+            Self::Cancel => CANCEL,
+        }
+    }
+}
+
+/// Why a Failed card failed (closed list, task 045.02; `UiModel::failure`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The gateway rejected the credentials.
+    AuthRejected,
+    /// The server certificate did not match the pin, or was not trusted.
+    FingerprintChanged,
+    /// No Helper is installed.
+    HelperMissing,
+    /// Any other reason.
+    Other,
+}
+
+/// The Failed card's action button, drawn in the switch's place (task 045.02).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardAction {
+    /// Why the card failed.
+    pub kind: FailureKind,
+    /// The button's label: the `HelperAction` item's label (`Install Helper…`, or the running
+    /// op's text), `Edit Profile…`, `Review fingerprint…` or `Try again`.
+    pub label: String,
+    /// The item its click clicks; `None` (and disabled) when the Profile is not listed.
+    pub target: Option<MenuId>,
+    /// Whether it can be clicked: its target item's `enabled`, `false` without a target.
+    pub enabled: bool,
+    /// Whether its click closes the popover (it opens a window).
+    pub closes: bool,
 }
 
 /// The popover's status card (task 043). `fields` holds the Profile name and the assigned IP:
@@ -138,6 +216,23 @@ pub struct Card {
     pub switch: Switch,
     /// The Profile whose row shows a dot other than [`Dot::Off`], with that dot.
     pub marked: Option<(ProfileId, Dot)>,
+    /// The line under the title (task 045.01). `None` when `fields` is non-empty, or when the
+    /// status line equals the title and there is no last-connected record of a listed Profile;
+    /// `Last connected <ago> · <name>` when the status line equals the title and there is one;
+    /// otherwise the status line. Disconnected with the status line equal to the title, a
+    /// Profile listed and no switch target (no Default Profile), it is
+    /// [`text::NO_DEFAULT_HINT`](super::text::NO_DEFAULT_HINT) (task 045.04). While `Waiting`
+    /// or `Attempting` it is `Reconnecting… attempt <n> · next try in <s> s` or
+    /// `Reconnecting… attempt <n> · trying now` (task 045.02).
+    pub subtitle: Option<String>,
+    /// The counter totals while `Connected` of a listed Profile with a reading (task 045.02).
+    pub traffic: Option<Totals>,
+    /// The subtitle's AccessKit label when it differs from the subtitle: `Reconnecting…
+    /// attempt <n>` while `Waiting` or `Attempting` (task 045.02).
+    pub subtitle_label: Option<String>,
+    /// The Failed card's action button, drawn in the switch's place (task 045.02; the closed
+    /// table of `UiModel::failure`).
+    pub action: Option<CardAction>,
 }
 
 /// The card's title for `icon` (closed table, task 043).

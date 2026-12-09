@@ -111,33 +111,45 @@ fn perf_selftest_is_off_in_the_product() {
         }
     }
 
-    let mut make = Command::new("make");
-    make.current_dir(repo()).args(["-n", "bundle"]);
-    for var in ["MAKEFLAGS", "MFLAGS", "MAKELEVEL"] {
-        make.env_remove(var);
-    }
-    let out = make.output().unwrap();
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    let line = stdout
-        .lines()
-        .find(|l| l.starts_with("cargo build"))
-        .unwrap_or_else(|| panic!("no cargo build line: {stdout}"));
-    let words: Vec<&str> = line.split_whitespace().collect();
-    assert!(
-        words
+    // KF-021 (task 047): the cargo line's targets are expanded by make itself
+    // (`$(foreach … $(shell …))`), so `make -n` prints the `--target` words; a shell `$(…)` in the
+    // recipe would be printed unexpanded by every GNU Make, since `-n` runs no recipe line.
+    // `RELEASE_ARCH` (unset: both triples; arm64 / x86_64: that one, task 034.04) is set on the
+    // command line, the way a person narrows a local build, and removed from the environment.
+    for (arch, want) in [
+        (None, &["aarch64-apple-darwin", "x86_64-apple-darwin"][..]),
+        (Some("arm64"), &["aarch64-apple-darwin"][..]),
+        (Some("x86_64"), &["x86_64-apple-darwin"][..]),
+    ] {
+        let mut make = Command::new("make");
+        make.current_dir(repo()).args(["-n", "bundle"]);
+        if let Some(a) = arch {
+            make.arg(format!("RELEASE_ARCH={a}"));
+        }
+        for var in ["MAKEFLAGS", "MFLAGS", "MAKELEVEL", "RELEASE_ARCH"] {
+            make.env_remove(var);
+        }
+        let out = make.output().unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let line = stdout
+            .lines()
+            .find(|l| l.starts_with("cargo build"))
+            .unwrap_or_else(|| panic!("{arch:?}: no cargo build line: {stdout}"));
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let targets: Vec<&str> = words
             .windows(2)
-            .any(|w| w == ["--target", "aarch64-apple-darwin"])
-            && words
-                .windows(2)
-                .any(|w| w == ["--target", "x86_64-apple-darwin"]),
-        "{line}"
-    );
-    assert!(
-        !words
-            .iter()
-            .any(|w| w.starts_with("--features") || *w == "--all-features" || *w == "-F"),
-        "{line}"
-    );
+            .filter(|w| w[0] == "--target")
+            .map(|w| w[1])
+            .collect();
+        assert_eq!(targets, want, "{arch:?}: {line}");
+        assert!(
+            !words.iter().any(|w| w.starts_with("--features")
+                || *w == "--all-features"
+                || *w == "-F"
+                || w.contains('$')),
+            "{arch:?}: {line}"
+        );
+    }
 }
 
 /// The method names of the receiver chain of `expr`, outermost first, with each call's

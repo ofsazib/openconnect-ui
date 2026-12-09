@@ -1,13 +1,26 @@
 # Seeded by keel: the same gates the task loop runs, so they hold outside Claude too.
 name: check
-# Disabled for now: runs only when started by hand (Actions tab → check → Run workflow).
-# To re-enable on every PR and push, replace `workflow_dispatch:` with the commented lines.
+# Runs on pull requests, pushes to dev, and by hand (Actions tab → check → Run workflow); task 047
+# turned the triggers back on (they were hand-only since 1a877aaf). Never on a push to main: no job
+# here runs in main's (or a tag's) cache scope, which the release build restores from, and every job's
+# `if` skips a hand-started run on any ref but dev or a task/ branch. main is covered by the dev → main
+# PR's run. scripts/release/workflow-lint.mjs holds `on` to CHECK_ON and each job's `if` to CHECK_IF.
+# Job coverage (task 047): the whole suite under cargo llvm-cov (scripts/app-test.sh --lcov, no
+# 80 % gate), uploaded to Codecov without a token; a failed upload does not fail the job
+# (its fail_ci_if_error input is false).
+# Task 049: both jobs install the cargo tools as prebuilt, checksummed binaries with
+# taiki-e/install-action (fallback none: a version it can't install fails the job) at the
+# tools.versions pins scripts/ci-tools.mjs prints, never with cargo install; app gets the other host
+# tools from make host-tools-ci. Swatinem/rust-cache restores in every run and saves only on
+# refs/heads/dev, so a pull request restores dev's cache and writes none. scripts/release/
+# workflow-lint.mjs holds job app to its APP constant and job coverage to COVERAGE (every step, the
+# pinned commits, permissions, timeout).
 # "on" is quoted: YAML 1.1 reads a bare on as true (task 034 workflow lint).
 "on":
   workflow_dispatch:
-  # pull_request:
-  # push:
-  #   branches: [dev, main]
+  pull_request:
+  push:
+    branches: [dev]
 permissions:
   contents: read
 concurrency:
@@ -15,13 +28,61 @@ concurrency:
   cancel-in-progress: true
 jobs:
   app:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/task/')
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: install the pinned host tools
-        run: make host-tools
+          persist-credentials: false
+      - name: the CI tool list (the tools.versions pins, scripts/ci-tools.mjs)
+        id: tools
+        run: node scripts/ci-tools.mjs app >> "$GITHUB_OUTPUT"
+      - name: install the cargo tools as prebuilt binaries (checksummed, no fallback)
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: ${{ steps.tools.outputs.tools }}
+          fallback: none
+      - name: the other pinned host tools (no cargo install)
+        run: make host-tools-ci
+      - name: Rust build cache (saved only on dev)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: make check (includes security)
         run: make check
+  coverage:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/task/')
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: the CI tool list (the tools.versions pins, scripts/ci-tools.mjs)
+        id: tools
+        run: node scripts/ci-tools.mjs coverage >> "$GITHUB_OUTPUT"
+      - name: install the cargo tools as prebuilt binaries (checksummed, no fallback)
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: ${{ steps.tools.outputs.tools }}
+          fallback: none
+      - name: Rust build cache (saved only on dev)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - name: unit and integration tests under cargo llvm-cov (lcov; no 80 % gate)
+        run: bash scripts/app-test.sh --lcov lcov.info
+      - name: upload to Codecov (tokenless; never fails the job)
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: lcov.info
+          disable_search: true
+          fail_ci_if_error: false

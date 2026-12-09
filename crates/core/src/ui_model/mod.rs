@@ -47,7 +47,17 @@
 //! first matching row: a checked Profile item (on, that item); the `Disconnect` item (on); the
 //! reconnecting Profile's `Cancel reconnect` item (on); `Cancel sign-in` (on); the listed
 //! Default Profile's item (off); otherwise off with no target and disabled. Its `enabled` is
-//! its item's, and a flip is that item's click.
+//! its item's, and a flip is that item's click. Task 045.02: the switch's verb is `Cancel` on
+//! the reconnecting row, `Disconnect` on the other on rows, `Connect` off; `traffic` is the
+//! counter's totals while `Connected` of a listed Profile with a reading; while `Waiting` or
+//! `Attempting` the subtitle is `Reconnecting… attempt <n> · next try in <s> s` (or `· trying
+//! now` once the deadline passed or while attempting) and its AccessKit label `Reconnecting…
+//! attempt <n>`; on a Failed card (closed list, [`UiModel::failure`]) `action` replaces the
+//! switch: `Install Helper…` (Helper missing; the `helper_action` item), `Edit Profile…` (auth
+//! rejected; [`MenuId::EditProfile`], enabled unless a Quit waits), `Review fingerprint…`
+//! (certificate mismatch or untrusted; the Profile's item click), `Try again` (any other
+//! reason; the Profile's item click), and `Try again` disabled with no target when the Profile
+//! is not listed.
 //!
 //! A Profile is active only when its id equals the Tunnel state's id (`Connecting`,
 //! `AwaitingOtp`, `Connected`; for `Disconnecting`, which carries no id, the last active id); never by name.
@@ -78,7 +88,11 @@
 //! The Reconnect policy (task 010) reaches the model as [`UiModel::on_reconnect`]; `<s>` is the
 //! time left until the attempt, rounded up to whole seconds. While the Reconnect policy is
 //! `Waiting`, `Offline` or `Attempting`, the reconnecting Profile's item reads `Cancel reconnect <name>`
-//! (unchecked; enabled unless a click is pending or a Quit waits; click → `CancelReconnect`);
+//! (unchecked; enabled unless a click is pending or a Quit waits; click → `CancelReconnect`,
+//! then, while the Tunnel state is `Connecting`, `AwaitingOtp` or `Connected` of that same
+//! Profile (no other state, no other Profile's Tunnel), the menu's `Disconnect` of it (a
+//! pending click); the click also clears the last exit reason, which a re-sent `Exited` of the
+//! same `(Profile, at)` does not restore; task 045.02);
 //! other Profiles are enabled while `Waiting` or `Offline` (by the rule above), disabled while `Attempting`.
 //!
 //! The click in flight (Guard 3). A Profile or `Disconnect` click records a [`Pending`] with a
@@ -117,8 +131,10 @@
 //! The Default Profile (task 022, [`UiModel::set_default`]): the item whose id equals it writes
 //! the name as `★ <name>` ([`text::DEFAULT_MARK`]) in each label form (`★ Work`,
 //! `Disconnect ★ Work`, `Cancel reconnect ★ Work`); an id that names no listed Profile marks
-//! nothing. The status line is unchanged. [`UiModel::on_launch_connect`] is the launch connect's
-//! way in: it is the click of the Profile's item (so it sets task 012's user attempt), taken
+//! nothing. The status line is unchanged. `View::profiles` carries, per listed Profile, its plain
+//! label (`shown`, no `★`), the Default flag and the `host · user` line (task 045.01); the
+//! active row's `shown` is the plain name and its `trailing` is `Disconnect` (task 045.04).
+//! [`UiModel::on_launch_connect`] is the launch connect's way in: it is the click of the Profile's item (so it sets task 012's user attempt), taken
 //! only while the link is `Up` with `Idle`, `Exited` or `Suspended`, the Reconnect policy's view
 //! is none or `GaveUp`, and the item is enabled (no click pending, no Quit wait, no password
 //! prompt open); in every other case it returns no effect. [`UiModel::on_trusted_disconnect`]
@@ -184,6 +200,8 @@ pub mod text;
 pub mod view;
 
 #[cfg(test)]
+mod card_detail_tests;
+#[cfg(test)]
 mod card_tests;
 #[cfg(test)]
 mod cli_tests;
@@ -214,7 +232,8 @@ pub use text::{
     HELPER_DOWN_TEXT, INSTALL_HELPER_TEXT, Notice, anchor, reason_text, save_note_text, uptime_text,
 };
 pub use view::{
-    AnimFrame, Card, CardField, Dot, EmptyKind, IconKind, ItemSpec, Switch, View, card_title,
+    AnimFrame, Card, CardAction, CardField, Dot, EmptyKind, FailureKind, IconKind, ItemSpec,
+    ProfileInfo, Switch, SwitchVerb, View, card_title,
 };
 
 use crate::credentials::CredentialError;
@@ -224,7 +243,7 @@ use crate::helper_setup::{
 use crate::hotkey::{PolicyPhase, Shortcut, ToggleAction, ToggleInput, TunnelPhase, toggle};
 use crate::ipc::{ExitReason, TunnelState};
 use crate::killswitch::KillSwitchStatus;
-use crate::profile::{Auth, Profile, ProfileId, ProfileName};
+use crate::profile::{Auth, Profile, ProfileId, ProfileName, ServerUrl, Username};
 use crate::reconnect::{GiveUpReason, ReconnectView};
 use crate::traffic::CounterLine;
 use crate::trust::Ssid;
@@ -260,6 +279,19 @@ pub struct ProfileEntry {
     pub name: ProfileName,
     /// How it signs in (task 020).
     pub auth: Auth,
+    /// Its server and username, for the popover row's second line (task 045.01); `None` only
+    /// in test fixtures (`ProfileEntry::of` always fills it).
+    pub address: Option<ProfileAddress>,
+}
+
+/// A Profile's server and username as its popover row shows them (task 045.01). Both types
+/// print `<redacted>` in `Debug`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileAddress {
+    /// The server URL.
+    pub server: ServerUrl,
+    /// The username.
+    pub username: Username,
 }
 
 impl ProfileEntry {
@@ -270,6 +302,10 @@ impl ProfileEntry {
             id: profile.id(),
             name: profile.fields().name().clone(),
             auth: profile.fields().auth(),
+            address: Some(ProfileAddress {
+                server: profile.fields().server_url().clone(),
+                username: profile.fields().username().clone(),
+            }),
         }
     }
 }
@@ -440,6 +476,9 @@ pub enum Effect {
     AskQuit,
     /// Open the Settings window, or focus it when it is open (task 011).
     OpenSettings,
+    /// Open (or show) the Settings window and select this Profile (task 045.02: the Failed
+    /// card's `Edit Profile…`).
+    EditProfile(ProfileId),
     /// Open the popover, as a click on the menu-bar item does (task 037: a second launch's
     /// `Activate { Menu }`).
     ShowMenu,
@@ -535,6 +574,8 @@ pub struct UiModel {
     hotkey: Option<Shortcut>,
     hotkey_note: Option<Instant>,
     helper: HelperSetup,
+    last_connected: Option<(ProfileId, Instant)>,
+    dismissed: Option<(ProfileId, u64)>,
 }
 
 impl UiModel {
@@ -568,6 +609,8 @@ impl UiModel {
             hotkey: None,
             hotkey_note: None,
             helper: HelperSetup::new(),
+            last_connected: None,
+            dismissed: None,
         };
         model.set_profiles(profiles, unreadable);
         model
@@ -895,6 +938,228 @@ impl UiModel {
         }
     }
 
+    /// The click of the reconnecting Profile `p`'s `Cancel reconnect` item (task 045.02, the
+    /// card's `Cancel`): `CancelReconnect(p)`, then the menu's `Disconnect` of `p` while the
+    /// Tunnel state is `Connecting`, `AwaitingOtp` or `Connected` of `p` (no other state, no
+    /// other Profile's Tunnel). It clears the last exit reason; a re-sent `Exited` of the same
+    /// `(Profile, at)` does not restore it.
+    fn cancel_click(&mut self, p: ProfileId) -> Vec<Effect> {
+        let mut fx = vec![Effect::CancelReconnect(p)];
+        self.last_error = None;
+        self.dismissed = match self.state() {
+            Some(TunnelState::Exited { profile_id, at, .. }) => Some((*profile_id, *at)),
+            _ => None,
+        };
+        if self.tunnel_up() && self.active() == Some(p) {
+            let click = self.start_click(Pending::Disconnect(p));
+            self.attempt = None;
+            self.note = None;
+            fx.push(Effect::Disconnect(p, click));
+        }
+        fx
+    }
+
+    /// Why the card is Failed, and its Profile (task 045.02, closed list, first matching row;
+    /// the precedence of the status table): `Starting`, a sign-in, `AwaitingOtp` or a reconnect
+    /// view `Waiting`/`Attempting`/`Suspended`/`Offline` → `None`; `Down` with the Helper
+    /// missing → `HelperMissing`; `Down` otherwise → `None`; the kill switch rows → `None`;
+    /// `Suspended{p}` with `GaveUp` → its reason's kind; `Idle`/`Exited` with a notice, or with
+    /// a Trusted network and no reconnect view → `None`; `Idle`/`Exited` with `GaveUp` or a
+    /// last exit reason → its kind, with the `Exited` state's Profile (`Idle`: the last active
+    /// one); every other state → `None`.
+    #[must_use]
+    pub fn failure(&self) -> Option<(FailureKind, Option<ProfileId>)> {
+        if self.signing_in.is_some() {
+            return None;
+        }
+        match self.reconnect {
+            Some(
+                ReconnectView::Waiting { .. }
+                | ReconnectView::Attempting { .. }
+                | ReconnectView::Suspended { .. }
+                | ReconnectView::Offline { .. },
+            ) => return None,
+            Some(ReconnectView::GaveUp { .. }) | None => {}
+        }
+        let state = match &self.link {
+            Link::Down if self.helper.health() == HelperHealth::Missing => {
+                return Some((FailureKind::HelperMissing, None));
+            }
+            Link::Starting | Link::Down => return None,
+            Link::Up(s) => s,
+        };
+        if matches!(
+            state,
+            TunnelState::Idle {}
+                | TunnelState::Exited { .. }
+                | TunnelState::Suspended { .. }
+                | TunnelState::Disconnecting {}
+        ) && self.kill_switch != KillSwitchStatus::Inactive
+        {
+            return None;
+        }
+        let gave_up = match self.reconnect {
+            Some(ReconnectView::GaveUp { reason, .. }) => Some(failure_of_give_up(reason)),
+            _ => None,
+        };
+        match state {
+            TunnelState::Suspended { profile_id, .. } => gave_up.map(|k| (k, Some(*profile_id))),
+            TunnelState::Idle {} | TunnelState::Exited { .. } => {
+                if self.notice.is_some() || (self.reconnect.is_none() && self.trusted.is_some()) {
+                    return None;
+                }
+                let p = match state {
+                    TunnelState::Exited { profile_id, .. } => Some(*profile_id),
+                    _ => self.last_active,
+                };
+                let kind = gave_up.or_else(|| self.last_error.as_ref().map(failure_of_exit))?;
+                Some((kind, p))
+            }
+            TunnelState::Connecting { .. }
+            | TunnelState::AwaitingOtp { .. }
+            | TunnelState::Connected { .. }
+            | TunnelState::Disconnecting {} => None,
+        }
+    }
+
+    /// The card's switch over the finished `items` (first matching row of the module's table;
+    /// task 045.02: its verb).
+    fn card_switch(&self, items: &[ItemSpec]) -> Switch {
+        let enabled_of = |id: MenuId| {
+            items.iter().find_map(|i| match i {
+                ItemSpec::Item {
+                    id: item_id,
+                    enabled,
+                    checked,
+                    ..
+                } if *item_id == id => Some((*enabled, *checked)),
+                _ => None,
+            })
+        };
+        let checked = items.iter().find_map(|i| match i {
+            ItemSpec::Item {
+                id: id @ MenuId::Profile(_),
+                enabled,
+                checked: true,
+                ..
+            } => Some((*id, *enabled)),
+            _ => None,
+        });
+        let reconnecting = self
+            .reconnecting()
+            .map(|(r, _)| MenuId::Profile(r))
+            .and_then(|id| enabled_of(id).map(|(e, _)| (id, e)));
+        let on = |(target, enabled): (MenuId, bool)| Switch {
+            on: true,
+            enabled,
+            target: Some(target),
+            verb: SwitchVerb::Disconnect,
+        };
+        if let Some(hit) = checked {
+            on(hit)
+        } else if let Some((e, _)) = enabled_of(MenuId::Disconnect) {
+            on((MenuId::Disconnect, e))
+        } else if let Some(hit) = reconnecting {
+            Switch {
+                verb: SwitchVerb::Cancel,
+                ..on(hit)
+            }
+        } else if let Some((e, _)) = enabled_of(MenuId::CancelSignIn) {
+            on((MenuId::CancelSignIn, e))
+        } else if let Some((id, (e, _))) = self
+            .resolved_default()
+            .map(MenuId::Profile)
+            .and_then(|id| enabled_of(id).map(|x| (id, x)))
+        {
+            Switch {
+                on: false,
+                enabled: e,
+                target: Some(id),
+                verb: SwitchVerb::Connect,
+            }
+        } else {
+            Switch {
+                on: false,
+                enabled: false,
+                target: None,
+                verb: SwitchVerb::Connect,
+            }
+        }
+    }
+
+    /// The card's reconnect line and its AccessKit label (task 045.02): while `Waiting` before
+    /// its deadline `Reconnecting… attempt <n> · next try in <s> s` (`<s>` rounded up), while
+    /// `Waiting` past it or `Attempting` `Reconnecting… attempt <n> · trying now`; the label is
+    /// `Reconnecting… attempt <n>`. `None` for every other reconnect view.
+    fn reconnect_line(&self, now: Instant) -> Option<(String, String)> {
+        let (n, when) = match self.reconnect {
+            Some(ReconnectView::Waiting { attempt, until, .. }) if until > now => {
+                let secs = (until - now).as_nanos().div_ceil(COUNTDOWN_STEP.as_nanos());
+                (attempt, format!("next try in {secs} s"))
+            }
+            Some(
+                ReconnectView::Waiting { attempt, .. } | ReconnectView::Attempting { attempt, .. },
+            ) => (attempt, "trying now".to_owned()),
+            _ => return None,
+        };
+        Some((
+            format!("{} {n} · {when}", text::RECONNECTING_ATTEMPT),
+            format!("{} {n}", text::RECONNECTING_ATTEMPT),
+        ))
+    }
+
+    /// The Failed card's action (task 045.02, the closed table of the module docs) over the
+    /// finished `items`.
+    fn card_action(&self, items: &[ItemSpec]) -> Option<CardAction> {
+        let (kind, p) = self.failure()?;
+        let item_of = |id: MenuId| {
+            items.iter().find_map(|i| match i {
+                ItemSpec::Item {
+                    id: item_id,
+                    enabled,
+                    label,
+                    ..
+                } if *item_id == id => Some((*enabled, label.as_str())),
+                _ => None,
+            })
+        };
+        let make = |label: Option<&str>, target: MenuId, closes: bool| {
+            item_of(target).map(|(enabled, item_label)| CardAction {
+                kind,
+                label: label.unwrap_or(item_label).to_owned(),
+                target: Some(target),
+                enabled,
+                closes,
+            })
+        };
+        let listed = p.filter(|p| self.name(*p).is_some());
+        let found = match (kind, listed) {
+            (FailureKind::HelperMissing, _) => make(None, MenuId::HelperAction, true),
+            (FailureKind::AuthRejected, Some(p)) => Some(CardAction {
+                kind,
+                label: text::EDIT_PROFILE.to_owned(),
+                target: Some(MenuId::EditProfile(p)),
+                enabled: self.quitting.is_none(),
+                closes: true,
+            }),
+            (FailureKind::FingerprintChanged, Some(p)) => {
+                make(Some(text::REVIEW_FINGERPRINT), MenuId::Profile(p), false)
+            }
+            (FailureKind::Other, Some(p)) => make(Some(text::TRY_AGAIN), MenuId::Profile(p), false),
+            (
+                FailureKind::AuthRejected | FailureKind::FingerprintChanged | FailureKind::Other,
+                None,
+            ) => None,
+        };
+        Some(found.unwrap_or_else(|| CardAction {
+            kind,
+            label: text::TRY_AGAIN.to_owned(),
+            target: None,
+            enabled: false,
+            closes: false,
+        }))
+    }
+
     /// Whether the trust flow (task 013) is open: while `true`, the Profile items and
     /// `Disconnect` are disabled (`Settings…`, `View logs` and `Quit` stay enabled).
     pub const fn set_trust_busy(&mut self, busy: bool) {
@@ -1004,6 +1269,17 @@ impl UiModel {
     /// A Tunnel state from the `Subscribe` stream.
     pub fn on_state(&mut self, state: TunnelState, now: Instant, wall_now: u64) -> Vec<Effect> {
         let was_connecting = matches!(self.state(), Some(TunnelState::Connecting { .. }));
+        // The last-connected record (task 045.01): written when the state leaves `Connected`.
+        if let Some(TunnelState::Connected {
+            profile_id: was, ..
+        }) = self.state()
+        {
+            let still =
+                matches!(&state, TunnelState::Connected { profile_id, .. } if profile_id == was);
+            if !still {
+                self.last_connected = Some((*was, now));
+            }
+        }
         match &state {
             TunnelState::Connecting { profile_id } => {
                 self.last_active = Some(*profile_id);
@@ -1027,8 +1303,23 @@ impl UiModel {
                 self.otp_seen = Some(*profile_id);
             }
             TunnelState::Disconnecting {} | TunnelState::Suspended { .. } => self.last_error = None,
-            TunnelState::Exited { reason, .. } => self.last_error = Some(reason.clone()),
+            TunnelState::Exited {
+                profile_id,
+                reason,
+                at,
+                ..
+            } => {
+                // Task 045.02: the exit a Cancel click dismissed, re-sent, keeps it dismissed.
+                if self.dismissed != Some((*profile_id, *at)) {
+                    self.last_error = Some(reason.clone());
+                }
+            }
             TunnelState::Idle {} => {}
+        }
+        if !matches!(&state, TunnelState::Exited { profile_id, at, .. }
+            if self.dismissed == Some((*profile_id, *at)))
+        {
+            self.dismissed = None;
         }
         if matches!(state, TunnelState::Connected { .. }) {
             self.otp_seen = None;
@@ -1162,14 +1453,24 @@ impl UiModel {
         if self.quitting.is_some() {
             return Vec::new();
         }
-        let enabled = self.view(now).item(id).is_some_and(|(e, _, _)| e);
+        let view = self.view(now);
+        // Task 045.02: `EditProfile` is the card's action, not a menu item.
+        let enabled = match id {
+            MenuId::EditProfile(_) => view
+                .card
+                .action
+                .as_ref()
+                .is_some_and(|a| a.target == Some(id) && a.enabled),
+            _ => view.item(id).is_some_and(|(e, _, _)| e),
+        };
         if !enabled {
             return Vec::new();
         }
         match id {
             MenuId::Profile(p) if self.reconnecting().is_some_and(|(r, _)| r == p) => {
-                vec![Effect::CancelReconnect(p)]
+                self.cancel_click(p)
             }
+            MenuId::EditProfile(p) => vec![Effect::EditProfile(p)],
             MenuId::Profile(p) if self.active() == Some(p) => {
                 let click = self.start_click(Pending::Disconnect(p));
                 self.attempt = None;
@@ -1319,7 +1620,9 @@ impl UiModel {
 
     /// The next time the view or a deadline changes after `now`: the uptime step (while
     /// `Connected`), the animation step (while `Connecting`), the Quit deadline, the tray deadline
-    /// (while `Starting`), the reconnect countdown step and the hotkey note's end (task 024).
+    /// (while `Starting`), the reconnect countdown step, the hotkey note's end (task 024) and,
+    /// while `Idle` or `Exited` with a last-connected record, its next minute (under one hour
+    /// since the record) or hour (task 045.01).
     #[must_use]
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
         let step = |start: Instant, unit: Duration| {
@@ -1348,7 +1651,20 @@ impl UiModel {
             _ => None,
         };
         let note = self.hotkey_note.filter(|t| *t > now);
-        [uptime, anim, self.quitting, tray, countdown, note]
+        // The last-connected subtitle's step (task 045.01): each minute under one hour, then
+        // each hour.
+        let ago = match (self.state(), self.last_connected) {
+            (Some(TunnelState::Idle {} | TunnelState::Exited { .. }), Some((_, at))) => {
+                let unit = if now.saturating_duration_since(at) < Duration::from_secs(3600) {
+                    Duration::from_secs(60)
+                } else {
+                    Duration::from_secs(3600)
+                };
+                Some(step(at, unit))
+            }
+            _ => None,
+        };
+        [uptime, anim, self.quitting, tray, countdown, note, ago]
             .into_iter()
             .flatten()
             .min()
@@ -1526,76 +1842,63 @@ impl UiModel {
     /// The popover's status card over the finished `items` (task 043): the title of `icon`,
     /// the connected fields, the switch (first matching row of the module's table) and the
     /// marked Profile.
-    fn card(&self, icon: IconKind, now: Instant, items: &[ItemSpec]) -> Card {
+    fn card(&self, icon: IconKind, status: &str, now: Instant, items: &[ItemSpec]) -> Card {
         let fields = if icon == IconKind::Connected {
             self.connected_fields(now).unwrap_or_default()
         } else {
             Vec::new()
         };
-        let enabled_of = |id: MenuId| {
-            items.iter().find_map(|i| match i {
-                ItemSpec::Item {
-                    id: item_id,
-                    enabled,
-                    checked,
-                    ..
-                } if *item_id == id => Some((*enabled, *checked)),
-                _ => None,
+        let title = card_title(icon);
+        // `subtitle` is finished below, once the switch is known (the no-Default hint).
+        let subtitle = if !fields.is_empty() {
+            None
+        } else if status != title {
+            Some(status.to_owned())
+        } else {
+            self.last_connected.and_then(|(id, at)| {
+                self.name(id).map(|name| {
+                    format!(
+                        "{} {} · {name}",
+                        text::LAST_CONNECTED,
+                        text::ago_text(now.saturating_duration_since(at))
+                    )
+                })
             })
         };
-        let checked = items.iter().find_map(|i| match i {
-            ItemSpec::Item {
-                id: id @ MenuId::Profile(_),
-                enabled,
-                checked: true,
-                ..
-            } => Some((*id, *enabled)),
-            _ => None,
-        });
-        let reconnecting = self
-            .reconnecting()
-            .map(|(r, _)| MenuId::Profile(r))
-            .and_then(|id| enabled_of(id).map(|(e, _)| (id, e)));
-        let on = |(target, enabled): (MenuId, bool)| Switch {
-            on: true,
-            enabled,
-            target: Some(target),
-        };
-        let switch = if let Some(hit) = checked {
-            on(hit)
-        } else if let Some((e, _)) = enabled_of(MenuId::Disconnect) {
-            on((MenuId::Disconnect, e))
-        } else if let Some(hit) = reconnecting {
-            on(hit)
-        } else if let Some((e, _)) = enabled_of(MenuId::CancelSignIn) {
-            on((MenuId::CancelSignIn, e))
-        } else if let Some((id, (e, _))) = self
-            .resolved_default()
-            .map(MenuId::Profile)
-            .and_then(|id| enabled_of(id).map(|x| (id, x)))
+        let switch = self.card_switch(items);
+        // Task 045.04: Disconnected, no other status line, Profiles listed and no target for
+        // the switch (no Default Profile): the hint replaces the last-connected line.
+        let subtitle = if icon == IconKind::Disconnected
+            && status == title
+            && switch.target.is_none()
+            && !self.profiles.is_empty()
         {
-            Switch {
-                on: false,
-                enabled: e,
-                target: Some(id),
-            }
+            Some(text::NO_DEFAULT_HINT.to_owned())
         } else {
-            Switch {
-                on: false,
-                enabled: false,
-                target: None,
-            }
+            subtitle
         };
         let marked = match (self.active(), self.state()) {
             (Some(a), Some(TunnelState::Connected { .. })) if self.busy() => Some((a, Dot::Up)),
             (Some(a), Some(_)) if self.busy() => Some((a, Dot::Busy)),
             _ => self.reconnecting().map(|(r, _)| (r, Dot::Busy)),
         };
+        let (subtitle, subtitle_label) = match self.reconnect_line(now) {
+            Some((line, label)) => (Some(line), Some(label)),
+            None => (subtitle, None),
+        };
+        let traffic = match self.traffic {
+            Some(CounterLine::Totals(t)) if !fields.is_empty() => Some(t),
+            _ => None,
+        };
         Card {
-            title: card_title(icon),
+            title,
             fields,
             switch,
             marked,
+            subtitle,
+            traffic,
+            subtitle_label,
+            action: self.card_action(items),
         }
     }
 
@@ -1695,11 +1998,21 @@ impl UiModel {
         });
         let reconnecting = self.reconnecting();
         let cancel_frozen = self.pending.is_some() || self.quitting.is_some();
+        let mut profiles = Vec::new();
         for p in &self.profiles {
-            let shown = if self.default == Some(p.id) {
-                format!("{} {}", text::DEFAULT_MARK, p.name.as_str())
+            let default = self.default == Some(p.id);
+            let plain = p.name.as_str();
+            let shown = if default {
+                format!("{} {plain}", text::DEFAULT_MARK)
             } else {
-                p.name.as_str().to_owned()
+                plain.to_owned()
+            };
+            let info = |row: String, trailing: Option<&'static str>| ProfileInfo {
+                id: p.id,
+                shown: row,
+                trailing,
+                default,
+                line: p.address.as_ref().map(text::profile_line),
             };
             if reconnecting.is_some_and(|(r, _)| r == p.id) {
                 items.push(ItemSpec::item(
@@ -1708,14 +2021,16 @@ impl UiModel {
                     !cancel_frozen,
                     false,
                 ));
+                profiles.push(info(format!("Cancel reconnect {plain}"), None));
                 continue;
             }
             let is_active = active == Some(p.id) && self.busy();
-            let label = if is_active {
-                format!("Disconnect {shown}")
+            let (label, trailing) = if is_active {
+                (format!("Disconnect {shown}"), Some(text::ROW_DISCONNECT))
             } else {
-                shown
+                (shown, None)
             };
+            profiles.push(info(plain.to_owned(), trailing));
             let attempting = reconnecting.is_some_and(|(_, a)| a);
             let enabled = !frozen
                 && !attempting
@@ -1746,7 +2061,7 @@ impl UiModel {
             .resolved_default()
             .zip(self.hotkey)
             .map(|(d, s)| (MenuId::Profile(d), s));
-        let card = self.card(icon, now, &items);
+        let card = self.card(icon, &status, now, &items);
         View {
             icon,
             frame,
@@ -1755,6 +2070,7 @@ impl UiModel {
             hint,
             card,
             empty,
+            profiles,
         }
     }
 }
@@ -1786,4 +2102,34 @@ fn gave_up_row(reason: GiveUpReason, attempts: u32) -> (IconKind, String) {
         IconKind::Error,
         format!("Error: {} — gave up after {attempts} {unit}", reason.text()),
     )
+}
+
+/// The failure kind of an exit reason (task 045.02; exhaustive, no default arm).
+const fn failure_of_exit(reason: &ExitReason) -> FailureKind {
+    match reason {
+        ExitReason::AuthFailed => FailureKind::AuthRejected,
+        ExitReason::CertMismatch { .. } | ExitReason::CertUntrusted { .. } => {
+            FailureKind::FingerprintChanged
+        }
+        ExitReason::CookieRejected
+        | ExitReason::UnexpectedPrompt
+        | ExitReason::OtpTimeout
+        | ExitReason::Exited { .. } => FailureKind::Other,
+    }
+}
+
+/// The failure kind of a give-up reason (task 045.02; exhaustive, no default arm).
+const fn failure_of_give_up(reason: GiveUpReason) -> FailureKind {
+    match reason {
+        GiveUpReason::AuthFailed => FailureKind::AuthRejected,
+        GiveUpReason::CertUntrusted | GiveUpReason::CertMismatch => FailureKind::FingerprintChanged,
+        GiveUpReason::TooManyFailures
+        | GiveUpReason::BudgetExceeded
+        | GiveUpReason::NoPassword
+        | GiveUpReason::KeychainLocked
+        | GiveUpReason::KeychainDenied
+        | GiveUpReason::NoFingerprint
+        | GiveUpReason::OtpNeeded
+        | GiveUpReason::SignInNeeded => FailureKind::Other,
+    }
 }

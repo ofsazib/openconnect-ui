@@ -51,6 +51,11 @@ pub struct DrawnText {
     pub bg: Color32,
     /// The galley was elided (cut with `…` to its width).
     pub elided: bool,
+    /// The galley's rect at its paint position (task 045.03).
+    pub rect: egui::Rect,
+    /// The galley's layout job asks for justified rows and it has more than one row, so egui
+    /// stretched its rows to the wrap width (task 045.03).
+    pub justified: bool,
 }
 
 /// `top` (premultiplied) over the opaque `under`.
@@ -124,10 +129,28 @@ pub fn drawn_texts<S>(h: &Harness<'_, S>) -> Vec<DrawnText> {
                         color,
                         bg,
                         elided: t.galley.elided,
+                        rect,
+                        justified: t.galley.job.justify && t.galley.rows.len() > 1,
                     });
                 }
             }
             _ => {}
+        });
+    }
+    out
+}
+
+/// Every filled rectangle of the frame `h` drew last, in paint order, with its fill
+/// (task 045.03: a card is found by its fill).
+pub fn filled_rects<S>(h: &Harness<'_, S>) -> Vec<(egui::Rect, Color32)> {
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        walk(&clipped.shape, &mut |shape| {
+            if let Shape::Rect(r) = shape
+                && r.fill.a() > 0
+            {
+                out.push((r.rect, r.fill));
+            }
         });
     }
     out
@@ -180,14 +203,21 @@ fn pid(n: usize) -> ProfileId {
 }
 
 fn profiles() -> Vec<Profile> {
-    [("Work", "vpn.example.com"), ("Home", "vpn.home.example")]
-        .iter()
+    profiles_of(&[
+        ("Work", "vpn.example.com", "alice"),
+        ("Home", "vpn.home.example", "alice"),
+    ])
+}
+
+/// One Profile per `(name, server, username)` row, ids `pid(0)`, `pid(1)`, … in row order.
+pub fn profiles_of(rows: &[(&str, &str, &str)]) -> Vec<Profile> {
+    rows.iter()
         .enumerate()
-        .map(|(i, (name, server))| {
+        .map(|(i, (name, server, user))| {
             let fields = ProfileFields::parse(&ProfileInput {
                 name: (*name).into(),
                 server_url: (*server).into(),
-                username: "alice".into(),
+                username: (*user).into(),
                 reconnect_timeout_secs: Some(300),
                 ..ProfileInput::default()
             })
@@ -197,15 +227,21 @@ fn profiles() -> Vec<Profile> {
         .collect()
 }
 
-/// The menu model with both Profiles, `Work` connected.
+/// The menu model over both Profiles, `Work` connected.
 fn connected_menu() -> (UiModel, Instant) {
+    connected_menu_of(&profiles())
+}
+
+/// The menu model over `list`, its first Profile connected.
+fn connected_menu_of(list: &[Profile]) -> (UiModel, Instant) {
     let t = Instant::now();
-    let entries = profiles()
+    let entries = list
         .iter()
         .map(|p| ProfileEntry {
             id: p.id(),
             name: ProfileName::try_from(p.fields().name().as_str()).unwrap(),
             auth: Auth::Password,
+            address: None,
         })
         .collect();
     let mut m = UiModel::new(entries, false, t);
@@ -221,10 +257,11 @@ fn connected_menu() -> (UiModel, Instant) {
     (m, t)
 }
 
-/// The Settings state over both Profiles, `Work` selected with a stored password and TOTP
-/// secret, on `tab`.
-pub fn settings_state(tab: SettingsTab) -> SettingsState {
-    let list = profiles();
+/// The Settings state over `list` (ids `pid(0)`, … as [`profiles_of`] makes them): `pid(1)`
+/// (when listed) has nothing stored; `pid(0)` is selected with a stored password and TOTP
+/// secret; on `tab`.
+pub fn settings_state_of(list: &[Profile], tab: SettingsTab) -> SettingsState {
+    let list = list.to_vec();
     let (mut s, _) = SettingsState::new(list.clone(), Some(pid(0)));
     let worker = |outcome| {
         SettingsMsg::Worker(JobResult {
@@ -252,16 +289,29 @@ pub fn settings_state(tab: SettingsTab) -> SettingsState {
     s
 }
 
-struct Win {
+/// The Settings harness state.
+pub struct Win {
     state: SettingsState,
     live: LiveCard,
 }
 
 fn settings_harness(tab: SettingsTab, appearance: Appearance) -> Harness<'static, Win> {
-    let (m, t) = connected_menu();
+    settings_harness_of(&profiles(), tab, appearance, 1.0)
+}
+
+/// The Settings window over `list` (its first Profile connected and selected) on `tab`, in
+/// `appearance`, at `ppp` pixels per point.
+pub fn settings_harness_of(
+    list: &[Profile],
+    tab: SettingsTab,
+    appearance: Appearance,
+    ppp: f32,
+) -> Harness<'static, Win> {
+    let (m, t) = connected_menu_of(list);
     let live = LiveCard::of(&m.view(t));
     let mut h = Harness::builder()
         .with_size(egui::vec2(settings_view::SIZE[0], settings_view::SIZE[1]))
+        .with_pixels_per_point(ppp)
         .with_context_setup(theme::install)
         .build_ui_state(
             |ui, w: &mut Win| {
@@ -270,7 +320,7 @@ fn settings_harness(tab: SettingsTab, appearance: Appearance) -> Harness<'static
                 let _ = settings_view::draw_window(ui, &view, w.state.edit(), Some(true), &live);
             },
             Win {
-                state: settings_state(tab),
+                state: settings_state_of(list, tab),
                 live,
             },
         );
@@ -280,16 +330,31 @@ fn settings_harness(tab: SettingsTab, appearance: Appearance) -> Harness<'static
     h
 }
 
-struct Pop {
+/// The popover harness state.
+pub struct Pop {
     model: PopoverModel,
 }
 
 fn popover_harness(appearance: Appearance) -> Harness<'static, Pop> {
-    let (m, t) = connected_menu();
+    popover_harness_of(&profiles(), appearance, 1.0)
+}
+
+/// The popover over `list` (its first Profile connected) in `appearance`, at `ppp` pixels per
+/// point.
+pub fn popover_harness_of(
+    list: &[Profile],
+    appearance: Appearance,
+    ppp: f32,
+) -> Harness<'static, Pop> {
+    let (mut m, t) = connected_menu_of(list);
+    // Task 045.01: the rows' second lines and the `Default` pill are in the frame.
+    m.set_profiles(list.iter().map(ProfileEntry::of).collect(), false);
+    m.set_default(Some(pid(0)));
     let model = PopoverModel::of(&m.view(t));
     let height = model.height();
     let mut h = Harness::builder()
         .with_size(egui::vec2(ocui_core::popover::WIDTH, height))
+        .with_pixels_per_point(ppp)
         .with_context_setup(theme::install)
         .build_ui_state(
             |ui, s: &mut Pop| {
@@ -409,4 +474,51 @@ fn appearance_switch_repaints_without_reopen() {
     h.run();
     assert!(colours(&h).contains(&theme::color(dark.text)));
     assert!(!colours(&h).contains(&theme::color(light.text)));
+}
+
+/// Task 045.01 (T15, plan review N2): the new popover texts, dark and light: the `Last
+/// connected` subtitle (13 pt), the `Default` pill (12 pt), the monospace second lines (13 pt),
+/// each at least 12 points and at its contrast on what is drawn under it.
+#[test]
+fn popover_045_01_texts_scale_and_contrast() {
+    let (mut m, t) = connected_menu();
+    m.set_profiles(profiles().iter().map(ProfileEntry::of).collect(), false);
+    m.set_default(Some(pid(0)));
+    let _ = m.on_state(TunnelState::Idle {}, t, 0);
+    let model = PopoverModel::of(&m.view(t));
+    assert_eq!(
+        model.subtitle.as_deref(),
+        Some("Last connected just now · Work")
+    );
+    for a in APPEARANCES {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(ocui_core::popover::WIDTH, model.height()))
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, s: &mut Pop| {
+                    let h = s.model.list_height(s.model.height());
+                    let _ = popover_view::draw(ui, &s.model, h);
+                },
+                Pop {
+                    model: model.clone(),
+                },
+            );
+        let _ = theme::apply(&h.ctx, a);
+        h.run();
+        let texts = drawn_texts(&h);
+        let size_of = |s: &str| texts.iter().find(|t| t.text == s).map(|t| t.size);
+        assert_eq!(
+            size_of("Last connected just now · Work"),
+            Some(13.0),
+            "{a:?}"
+        );
+        assert_eq!(size_of(popover_view::DEFAULT_PILL), Some(12.0), "{a:?}");
+        let line = texts
+            .iter()
+            .find(|t| t.text == "vpn.example.com · alice")
+            .expect("second line");
+        assert_eq!(line.family, FontFamily::Monospace, "{a:?}");
+        assert!((line.size - 13.0).abs() < 0.01, "{a:?}");
+        assert_scale_and_contrast("popover 045.01", palette(a), &texts);
+    }
 }

@@ -51,7 +51,11 @@ fn agent_ping_helper_over_xpc_prints_version() {
         String::from_utf8_lossy(&out.stderr),
         j.job.stderr()
     );
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "helper 0.1.0\n");
+    // KF-020 (task 047): `env!` here is the helper crate's version, the one the Helper reports.
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("helper {}\n", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 /// T38: a Helper allowing another uid refuses the agent: exit 1 naming the service; the Helper's

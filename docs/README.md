@@ -23,5 +23,7 @@ the docs are used day to day: [`docs/ai-development-guide.md`](ai-development-gu
 | `docs/release.md` | The release procedure: version bump, `dev` → `main`, the `v<X.Y.Z>` tag, what the release workflow does (task 034) |
 | `docs/05-weekly-status/` | Weekly status and progress reports, one dated file each |
 | `docs/ai-development-guide.md` | The AI development guide: setup, skills and agents, everyday workflows |
+| `docs/user-guide.md` | The user guide: install, the Helper, uninstall, the `ocui` reference, troubleshooting, and the development and release reference (moved out of the README, task 047) |
+| `docs/assets/` | Images the README shows; its screenshots are rendered by `crates/agent/src/ui/screenshots.rs` (task 047) |
 
 Phases (`<phase>` above) are defined in the roadmap.

@@ -18,6 +18,7 @@ fn entry(i: &str, name: &str) -> ProfileEntry {
         id: id(i),
         name: ProfileName::try_from(name).unwrap(),
         auth: crate::profile::Auth::Password,
+        address: None,
     }
 }
 
@@ -132,10 +133,14 @@ fn reconnect_rows_and_items() {
         items(&v)[1],
         (true, false, "Cancel reconnect Work".to_owned())
     );
-    assert_eq!(
-        m.on_click(MenuId::Profile(id(P1)), t0),
-        vec![Effect::CancelReconnect(id(P1))]
+    // Task 045.02 (D6): the attempt's Tunnel is connecting, so the click also disconnects it.
+    let fx = m.on_click(MenuId::Profile(id(P1)), t0);
+    assert!(
+        matches!(fx.as_slice(), [Effect::CancelReconnect(a), Effect::Disconnect(b, _)]
+            if *a == id(P1) && *b == id(P1)),
+        "{fx:?}"
     );
+    assert_eq!(m.pending(), Some(Pending::Disconnect(id(P1))));
 
     // GaveUp: each reason's text, singular and plural, error icon, items as 009.
     let rows = [

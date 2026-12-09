@@ -18,6 +18,7 @@ fn entry(i: &str, name: &str) -> ProfileEntry {
         id: id(i),
         name: ProfileName::try_from(name).unwrap(),
         auth: Auth::Password,
+        address: None,
     }
 }
 
@@ -154,7 +155,13 @@ fn blocked_table() {
         attempt: 1,
     }));
     m.set_trust_busy(true);
-    assert_eq!(m.on_hotkey(t0).1, [Effect::CancelReconnect(id(A))]);
+    // Task 045.02 (D6): the attempt's Tunnel is connecting, so the click also disconnects it.
+    let fx = m.on_hotkey(t0).1;
+    assert!(
+        matches!(fx.as_slice(), [Effect::CancelReconnect(a), Effect::Disconnect(b, _)]
+            if *a == id(A) && *b == id(A)),
+        "{fx:?}"
+    );
     // T11h: a pending click blocks Cancel reconnect.
     let (mut m, t0) = model(connected(A));
     assert_ne!(m.on_click(MenuId::Profile(id(A)), t0), Vec::<Effect>::new());

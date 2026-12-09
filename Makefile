@@ -30,7 +30,7 @@ if [ -n "$${HEAVY_LOCK_HELD:-}" ]; then $(1); else $(LOCK) $(2) -- $(1); fi
 endef
 
 .PHONY: help fmt fmt-check lint typecheck test test-related security security-db check preflight \
-	tools-up tools-down x dev host-tools build bundle bundle-openconnect helper-imports perf sign notarize dmg release release-adhoc helper-install helper-uninstall it
+	tools-up tools-down x dev host-tools host-tools-ci build bundle bundle-openconnect helper-imports perf sign notarize dmg release release-adhoc helper-install helper-uninstall it
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -111,8 +111,7 @@ dev: ## Run the app from the workspace and rerun on change (bacon run, or cargo 
 	@$(TOOLS) rust bacon
 	bacon agent
 
-host-tools: ## Install the pinned host tools: GNU make 4+ (brew install make, when only macOS's make 3.81 is there; this target itself runs nothing in parallel), the rust-toolchain.toml toolchain via rustup, cargo-nextest, cargo-llvm-cov, cargo-audit, cargo-deny, bacon, gitleaks, osv-scanner, semgrep, then security-db (network; not part of check)
-	@if [ -z "$(PARALLEL_MAKE)" ]; then brew install make; fi
+host-tools: ## Install the pinned host tools: the rust-toolchain.toml toolchain via rustup, cargo-nextest, cargo-llvm-cov, cargo-audit, cargo-deny and bacon with cargo install, then host-tools-ci (GNU make 4+, gitleaks, osv-scanner, semgrep, node, the version check, security-db), then the bacon version check
 	@command -v rustup >/dev/null 2>&1 || { echo "host-tools: rustup is needed: https://rustup.rs" >&2; exit 1; }
 	rustup toolchain install
 	cargo install --locked cargo-nextest@$(CARGO_NEXTEST_VERSION)
@@ -120,11 +119,18 @@ host-tools: ## Install the pinned host tools: GNU make 4+ (brew install make, wh
 	cargo install --locked cargo-audit@$(CARGO_AUDIT_VERSION)
 	cargo install --locked cargo-deny@$(CARGO_DENY_VERSION)
 	cargo install --locked bacon@$(BACON_VERSION)
+	@$(MAKE) host-tools-ci
+	@$(TOOLS) bacon
+
+host-tools-ci: ## The pinned host tools other than the cargo tools: GNU make 4+ (brew install make, when only macOS's make 3.81 is there; this target itself runs nothing in parallel), the toolchain via rustup, gitleaks, osv-scanner, semgrep, node; then the version check of those and of cargo-nextest, cargo-llvm-cov, cargo-audit and cargo-deny (installed before: by host-tools, or in CI by taiki-e/install-action, task 049), then security-db (network; not part of check). Runs no cargo install
+	@if [ -z "$(PARALLEL_MAKE)" ]; then brew install make; fi
+	@command -v rustup >/dev/null 2>&1 || { echo "host-tools-ci: rustup is needed: https://rustup.rs" >&2; exit 1; }
+	rustup toolchain install
 	brew install gitleaks osv-scanner
 	@command -v pipx >/dev/null 2>&1 || brew install pipx
 	pipx install --force semgrep==$(SEMGREP_VERSION)
 	@command -v node >/dev/null 2>&1 || brew install node
-	@$(TOOLS) rust cargo-nextest cargo-llvm-cov cargo-audit cargo-deny bacon gitleaks osv-scanner semgrep node
+	@$(TOOLS) rust cargo-nextest cargo-llvm-cov cargo-audit cargo-deny gitleaks osv-scanner semgrep node
 	@$(MAKE) security-db
 
 build: ## Release build of the workspace (cargo build --release --locked)
@@ -134,7 +140,7 @@ build: ## Release build of the workspace (cargo build --release --locked)
 bundle: ## Assemble the .app bundle (Info.plist with LSUIElement and LSMinimumSystemVersion = the bundled openconnect's highest minos, at least 13.0; icons, embedded Helper, the bundled openconnect of make bundle-openconnect) from release builds for the triples of packaging/lib.sh release_triples (aarch64-apple-darwin and x86_64-apple-darwin, joined with lipo into universal binaries; or, with RELEASE_ARCH=arm64|x86_64, only that architecture's triple and slice: CI builds one per job, tasks 034, 034.04) once the built Helper slices pass scripts/helper-imports.sh --no-build (G5); ad-hoc signed so it launches locally (not part of check)
 	@$(TOOLS) rust
 	@bash packaging/release-triples.sh >/dev/null
-	cargo build --release --locked --workspace $$(for t in $$(bash packaging/release-triples.sh); do printf -- '--target %s ' "$$t"; done)
+	cargo build --release --locked --workspace $(foreach t,$(shell RELEASE_ARCH=$(firstword $(filter arm64 x86_64,$(RELEASE_ARCH))) bash packaging/release-triples.sh),--target $(t))
 	@bash scripts/helper-imports.sh --no-build
 	@$(MAKE) -s bundle-openconnect
 	@bash packaging/bundle.sh

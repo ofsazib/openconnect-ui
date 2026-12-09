@@ -149,3 +149,80 @@ test('@DEPENDS_ON@ inside a line is refused', () =>
     assert.equal(r.code, 2);
     assert.ok(r.err.includes('@DEPENDS_ON@ must be alone on its line'), r.err);
   }));
+
+// Task 048 (AC 1, §8b, G1) and 048.01: the rendered cask's `postflight_steps` block, as written
+// in the template (no placeholder inside it), byte for byte: the marker
+// {{temp}}/ocui-helper-installed removed first, the quarantine removal, then the bundle's
+// install.sh with no argument under sudo (its stdout into the marker under Homebrew's {{temp}}),
+// one of the two result lines chosen by the marker, and the marker removed last (task 048.01).
+const POSTFLIGHT = [
+  '  postflight_steps do',
+  '    remove "{{temp}}/ocui-helper-installed"',
+  '    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/OpenConnect UI.app"]',
+  '    if_path_exists "{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh" do',
+  '      run "{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh",',
+  '          sudo:         true,',
+  '          must_succeed: false,',
+  '          stdout_path:  "{{temp}}/ocui-helper-installed"',
+  '    end',
+  '    if_path_exists "{{temp}}/ocui-helper-installed" do',
+  '      run "/bin/echo", args: ["OpenConnect UI: Helper installed."], print_stdout: true',
+  '    end',
+  '    unless_path_exists "{{temp}}/ocui-helper-installed" do',
+  '      run "/bin/echo",',
+  '          args:         ["OpenConnect UI: Helper not installed; " \\',
+  '                         "the app will ask for your administrator password at next launch."],',
+  '          print_stdout: true',
+  '    end',
+  '    remove "{{temp}}/ocui-helper-installed"',
+  '  end',
+].join('\n');
+
+/** The lines from `  postflight_steps do` to the next line `  end`, or null when either is missing. */
+function postflightBlock(text) {
+  const lines = text.split('\n');
+  const start = lines.indexOf('  postflight_steps do');
+  if (start < 0 || lines.indexOf('  postflight_steps do', start + 1) >= 0) return null;
+  const end = lines.indexOf('  end', start + 1);
+  return end < 0 ? null : lines.slice(start, end + 1).join('\n');
+}
+
+/** True when the cask's only postflight block is exactly POSTFLIGHT. */
+const postflightIsExact = (text) => postflightBlock(text) === POSTFLIGHT;
+
+test('T1: postflight runs only the bundle install.sh as root, then one of the two lines', () => {
+  for (const over of [{}, { '--min-x86_64': '15.0' }]) {
+    const r = render(over);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(postflightBlock(r.text), POSTFLIGHT);
+    assert.equal(postflightIsExact(r.text), true);
+  }
+});
+
+// [name, edit of the real template]: each renders, and the block check refuses the result.
+const POSTFLIGHT_REFUSED = [
+  ['a second sudo step', (t) => t.replace('  postflight_steps do\n', '  postflight_steps do\n    run "/usr/bin/ocui-test-tool", sudo: true\n')],
+  ['an argument to install.sh', (t) => t.replace('          sudo:         true,\n', '          args:         ["0"],\n          sudo:         true,\n')],
+  ['an env: on install.sh', (t) => t.replace('          sudo:         true,\n', '          env:          { "OCUI_TEST" => "1" },\n          sudo:         true,\n')],
+  ['another program as root', (t) => t.replace('      run "{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh",', '      run "/bin/sh",')],
+  ['a second postflight_steps block', (t) => t.replace('  uninstall launchctl:', '  postflight_steps do\n    run "/usr/bin/true"\n  end\n\n  uninstall launchctl:')],
+  ['no postflight block', (t) => t.replace('  postflight_steps do\n', '  postflight_steps_x do\n')],
+  // Task 048.01: the two marker removals, exact.
+  ['the first marker removal dropped', (t) => t.replace('  postflight_steps do\n    remove "{{temp}}/ocui-helper-installed"\n', '  postflight_steps do\n')],
+  ['the last marker removal dropped', (t) => t.replace('    remove "{{temp}}/ocui-helper-installed"\n  end\n', '  end\n')],
+  ['a marker removal with sudo', (t) => t.replace('  postflight_steps do\n    remove "{{temp}}/ocui-helper-installed"\n', '  postflight_steps do\n    remove "{{temp}}/ocui-helper-installed", sudo: true\n')],
+  ['a removal of another path', (t) => t.replace('  postflight_steps do\n    remove "{{temp}}/ocui-helper-installed"\n', '  postflight_steps do\n    remove "{{temp}}/ocui-test-other"\n')],
+];
+
+for (const [name, edit] of POSTFLIGHT_REFUSED) {
+  test(`T2: postflight refused: ${name}`, () => {
+    const real = readFileSync(TEMPLATE, 'utf8');
+    const changed = edit(real);
+    assert.notEqual(changed, real, name);
+    withTemplate(changed, (t) => {
+      const r = render({ '--template': t });
+      assert.equal(r.code, 0, r.err);
+      assert.equal(postflightIsExact(r.text), false, name);
+    });
+  });
+}

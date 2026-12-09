@@ -24,6 +24,7 @@ fn model() -> (UiModel, Instant) {
         id: id(),
         name: ProfileName::try_from("Work").unwrap(),
         auth: Auth::Password,
+        address: None,
     };
     (UiModel::new(vec![entry], false, t0), t0)
 }

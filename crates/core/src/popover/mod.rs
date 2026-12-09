@@ -8,12 +8,14 @@
 //! | item | popover |
 //! | --- | --- |
 //! | separator | dropped |
-//! | `Status` | the card: title, status line, fields, switch |
-//! | `Traffic` | dropped (task 043 Out of Scope) |
-//! | `HelperAction`, `CancelSignIn`, `KillSwitchOff` | action row |
+//! | `Status` | the card: title, subtitle ([`Card::subtitle`]), fields, traffic line ([`Card::traffic`]), then the action button ([`Card::action`], task 045.02) or the switch |
+//! | `Traffic` | dropped (the card draws [`Card::traffic`], task 045.02) |
+//! | `HelperAction` | action row, dropped while [`Card::action`] targets it (task 045.02) |
+//! | `CancelSignIn`, `KillSwitchOff` | action row |
+//! | `EditProfile(_)` | dropped (the card's action, task 045.02) |
 //! | `HelperNote`, `Note`, `HotkeyNote` | note |
 //! | `NoProfiles` | [`EmptyKind::NoProfiles`]: action row `Add Profile…` sending `Settings`; [`EmptyKind::Unreadable`]: note |
-//! | `Profile(id)`, `Disconnect` | Profile row (dot from the card, the hotkey's label on the [`View::hint`] row) |
+//! | `Profile(id)`, `Disconnect` | Profile row (dot from the card, the hotkey's label on the [`View::hint`] row; its plain label, Default flag and second line from [`View::profiles`], task 045.01) |
 //! | `Settings`, `ViewLogs`, `Quit` | footer (`⌘,` on `Settings…`, `⌘Q` on `Quit`) |
 //!
 //! Open and close, by this closed table ([`PopoverState::on`]):
@@ -29,7 +31,12 @@
 
 use std::time::{Duration, Instant};
 
-use crate::ui_model::{CardField, Dot, EmptyKind, IconKind, ItemSpec, MenuId, Switch, View};
+use crate::traffic::{card_traffic_label, card_traffic_text};
+#[cfg(doc)]
+use crate::ui_model::Card;
+use crate::ui_model::{
+    CardAction, CardField, Dot, EmptyKind, IconKind, ItemSpec, MenuId, Switch, View,
+};
 
 #[cfg(test)]
 mod tests;
@@ -44,11 +51,20 @@ pub const DISPLAY_POLL: Duration = Duration::from_millis(500);
 pub const WIDTH: f32 = 380.0;
 /// The outer margin, in points.
 pub const PAD: f32 = 14.0;
-/// The card without the connected fields: its padding, the state row, the status line and
-/// the Connect/Disconnect button, in points (task 045).
+/// The card without the connected fields: its padding, the state row, the subtitle line
+/// ([`SUBTITLE_H`], left out when the card has none) and the Connect/Disconnect button, in
+/// points (task 045).
 pub const CARD_H: f32 = 142.0;
+/// The card's subtitle line and the gap above it, in points (task 045.01).
+pub const SUBTITLE_H: f32 = 30.0;
 /// What the connected fields (the Profile name and the IP line) add to the card, in points.
 pub const FIELDS_H: f32 = 26.0;
+/// The card's traffic line under the IP field, in points (task 045.02).
+pub const TRAFFIC_H: f32 = 20.0;
+/// Each row of a Failed card's reason after the first, in points (task 045.02).
+pub const REASON_ROW_H: f32 = 18.0;
+/// The most rows a Failed card's reason wraps to before it is cut with `…` (task 045.02).
+pub const REASON_MAX_ROWS: u8 = 3;
 /// The `PROFILES` caption above the Profile rows, in points (task 045).
 pub const LABEL_H: f32 = 28.0;
 /// One row, in points.
@@ -86,13 +102,22 @@ pub struct Row {
     pub shortcut: Option<String>,
 }
 
-/// A Profile row: the row and its status dot.
+/// A Profile row: the row, its status dot and what it shows besides its label (task 045.01).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileRow {
-    /// The row.
+    /// The row (its `label` is the AccessKit label).
     pub row: Row,
     /// The dot.
     pub dot: Dot,
+    /// The visible label: the row's label written without `★`, and without the `Disconnect`
+    /// verb on the active row (task 045.04).
+    pub shown: String,
+    /// The text drawn at the row's trailing edge (`ProfileInfo::trailing`, task 045.04).
+    pub trailing: Option<&'static str>,
+    /// Whether it is the Default Profile (the `Default` pill).
+    pub default: bool,
+    /// The second line, `host · user`.
+    pub line: Option<String>,
 }
 
 /// Everything the popover draws. It holds the Profile names and the assigned IP: it is drawn,
@@ -105,10 +130,24 @@ pub struct PopoverModel {
     pub icon: IconKind,
     /// The status line (today's wording).
     pub status: String,
+    /// The card's subtitle ([`Card::subtitle`], task 045.01).
+    pub subtitle: Option<String>,
     /// The card's fields.
     pub fields: Vec<(CardField, String)>,
     /// The card's switch.
     pub switch: Switch,
+    /// The switch's visible text (`Connect`, `Disconnect` or `Cancel`; task 045.02).
+    pub switch_text: &'static str,
+    /// The traffic line and its AccessKit label (task 045.02): `Some` only while connected
+    /// with a counter reading.
+    pub traffic: Option<(String, String)>,
+    /// The subtitle's AccessKit label when it differs from the subtitle (task 045.02).
+    pub subtitle_label: Option<String>,
+    /// The rows the subtitle wraps to (task 045.02): 1 here; the Agent's view sets a Failed
+    /// card's from its text's layout (at most [`REASON_MAX_ROWS`]) before reading the height.
+    pub subtitle_rows: u8,
+    /// The Failed card's action button, drawn in the switch's place (task 045.02).
+    pub action: Option<CardAction>,
     /// The action rows, then the empty state's row.
     pub actions: Vec<Row>,
     /// The notes.
@@ -150,7 +189,13 @@ impl PopoverModel {
                 shortcut: shortcut.map(str::to_owned),
             };
             match id {
-                MenuId::Status | MenuId::Traffic => {}
+                MenuId::Status | MenuId::Traffic | MenuId::EditProfile(_) => {}
+                MenuId::HelperAction
+                    if view
+                        .card
+                        .action
+                        .as_ref()
+                        .is_some_and(|a| a.target == Some(MenuId::HelperAction)) => {}
                 MenuId::HelperAction | MenuId::CancelSignIn | MenuId::KillSwitchOff => {
                     actions.push(row(None));
                 }
@@ -176,14 +221,23 @@ impl PopoverModel {
                         .filter(|(m, _)| m == p)
                         .map_or(Dot::Off, |(_, d)| d);
                     let hint = view.hint.filter(|(h, _)| h == id).map(|(_, s)| s.label());
+                    let info = view.profiles.iter().find(|i| i.id == *p);
                     profiles.push(ProfileRow {
                         row: row(hint.as_deref()),
                         dot,
+                        shown: info.map_or_else(|| label.clone(), |i| i.shown.clone()),
+                        trailing: info.and_then(|i| i.trailing),
+                        default: info.is_some_and(|i| i.default),
+                        line: info.and_then(|i| i.line.clone()),
                     });
                 }
                 MenuId::Disconnect => profiles.push(ProfileRow {
                     row: row(None),
                     dot: view.card.marked.map_or(Dot::Off, |(_, d)| d),
+                    shown: label.clone(),
+                    trailing: None,
+                    default: false,
+                    line: None,
                 }),
                 MenuId::Settings => footer.push(row(Some(SETTINGS_SHORTCUT))),
                 MenuId::ViewLogs => footer.push(row(None)),
@@ -195,8 +249,17 @@ impl PopoverModel {
             title: view.card.title,
             icon: view.icon,
             status: view.status.clone(),
+            subtitle: view.card.subtitle.clone(),
             fields: view.card.fields.clone(),
             switch: view.card.switch,
+            switch_text: view.card.switch.verb.text(),
+            traffic: view
+                .card
+                .traffic
+                .map(|t| (card_traffic_text(t), card_traffic_label(t))),
+            subtitle_label: view.card.subtitle_label.clone(),
+            subtitle_rows: 1,
+            action: view.card.action.clone(),
             actions,
             notes,
             profiles,
@@ -210,14 +273,21 @@ impl PopoverModel {
     }
 
     /// The popover's height, in points: margins, the card (with [`FIELDS_H`] when it has
-    /// connected fields), the action rows, the notes, the `PROFILES` caption and the Profile
+    /// connected fields, without [`SUBTITLE_H`] when it has neither fields nor a subtitle, with
+    /// [`TRAFFIC_H`] with a traffic line and [`REASON_ROW_H`] per subtitle row after the first;
+    /// task 045.02), the action rows, the notes, the `PROFILES` caption and the Profile
     /// list (at most 8 rows; neither without a Profile row), the footer and the two gaps.
     #[must_use]
     pub fn height(&self) -> f32 {
-        let fields = if self.fields.is_empty() {
-            0.0
+        let fields = match (self.fields.is_empty(), &self.subtitle) {
+            (false, _) => FIELDS_H,
+            (true, Some(_)) => rows(usize::from(self.subtitle_rows.max(1)) - 1) * REASON_ROW_H,
+            (true, None) => -SUBTITLE_H,
+        };
+        let traffic = if self.traffic.is_some() {
+            TRAFFIC_H
         } else {
-            FIELDS_H
+            0.0
         };
         let list = if self.profiles.is_empty() {
             0.0
@@ -227,6 +297,7 @@ impl PopoverModel {
         2.0 * PAD
             + CARD_H
             + fields
+            + traffic
             + rows(self.actions.len()) * ROW_H
             + rows(self.notes.len()) * NOTE_H
             + list

@@ -1,0 +1,224 @@
+{
+  "formulae": [],
+  "casks": [
+    {
+      "token": "openconnect-ui",
+      "full_token": "ocui04801/probe/openconnect-ui",
+      "old_tokens": [],
+      "tap": "ocui04801/probe",
+      "name": [
+        "OpenConnect UI"
+      ],
+      "desc": "Menu-bar app for OpenConnect VPN connections",
+      "homepage": "https://github.com/ofsazib/openconnect-ui",
+      "url": "https://github.com/ofsazib/openconnect-ui/releases/download/v1.2.3/OpenConnect-UI-1.2.3-arm64.zip",
+      "url_specs": {},
+      "version": "1.2.3",
+      "autobump": true,
+      "no_autobump_message": null,
+      "skip_livecheck": false,
+      "installed": "0.1.4",
+      "installed_time": 1796599246,
+      "bundle_version": "22",
+      "bundle_short_version": "0.1.4",
+      "pinned": false,
+      "pinned_version": null,
+      "outdated": true,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "artifacts": [
+        {
+          "uninstall": [
+            {
+              "launchctl": "dev.ofsazib.openconnect-ui.helper",
+              "quit": "dev.ofsazib.openconnect-ui",
+              "script": {
+                "executable": "/Applications/OpenConnect UI.app/Contents/Resources/helper/uninstall.sh",
+                "sudo": true
+              }
+            }
+          ]
+        },
+        {
+          "app": [
+            "OpenConnect UI.app"
+          ],
+          "target": "/Applications/OpenConnect UI.app"
+        },
+        {
+          "postflight_steps": [
+            {
+              "steps": [
+                {
+                  "paths": [
+                    {
+                      "path": "{{temp}}/ocui-helper-installed"
+                    }
+                  ],
+                  "type": "remove"
+                },
+                {
+                  "command": {
+                    "path": "/usr/bin/xattr"
+                  },
+                  "type": "run",
+                  "args": [
+                    "-dr",
+                    "com.apple.quarantine",
+                    "{{appdir}}/OpenConnect UI.app"
+                  ]
+                },
+                {
+                  "command": {
+                    "path": "{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh"
+                  },
+                  "sudo": true,
+                  "allow_failure": true,
+                  "stdout_path": {
+                    "path": "{{temp}}/ocui-helper-installed"
+                  },
+                  "guards": [
+                    {
+                      "path": "{{appdir}}/OpenConnect UI.app/Contents/Resources/helper/install.sh",
+                      "condition": "if_exists",
+                      "id": "1"
+                    }
+                  ],
+                  "type": "run"
+                },
+                {
+                  "command": {
+                    "path": "/bin/echo"
+                  },
+                  "print_stdout": true,
+                  "guards": [
+                    {
+                      "path": "{{temp}}/ocui-helper-installed",
+                      "condition": "if_exists",
+                      "id": "2"
+                    }
+                  ],
+                  "type": "run",
+                  "args": [
+                    "OpenConnect UI: Helper installed."
+                  ]
+                },
+                {
+                  "command": {
+                    "path": "/bin/echo"
+                  },
+                  "print_stdout": true,
+                  "guards": [
+                    {
+                      "path": "{{temp}}/ocui-helper-installed",
+                      "condition": "unless_exists",
+                      "id": "3"
+                    }
+                  ],
+                  "type": "run",
+                  "args": [
+                    "OpenConnect UI: Helper not installed; the app will ask for your administrator password at next launch."
+                  ]
+                },
+                {
+                  "paths": [
+                    {
+                      "path": "{{temp}}/ocui-helper-installed"
+                    }
+                  ],
+                  "type": "remove"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "zap": [
+            {
+              "script": {
+                "executable": "/bin/sh",
+                "args": [
+                  "-c",
+                  "i=0; while [ $i -lt 500 ] && /usr/bin/security delete-generic-password -s dev.ofsazib.openconnect-ui >/dev/null 2>&1; do i=$((i+1)); done"
+                ]
+              },
+              "trash": [
+                "~/Library/Application Support/dev.ofsazib.openconnect-ui",
+                "~/Library/Caches/dev.ofsazib.openconnect-ui",
+                "~/Library/HTTPStorages/dev.ofsazib.openconnect-ui",
+                "~/Library/Logs/dev.ofsazib.openconnect-ui",
+                "~/Library/Preferences/dev.ofsazib.openconnect-ui.plist",
+                "~/Library/Saved Application State/dev.ofsazib.openconnect-ui.savedState"
+              ]
+            }
+          ]
+        }
+      ],
+      "caveats": null,
+      "caveats_rosetta": null,
+      "depends_on": {
+        "macos": {
+          ">=": [
+            "14"
+          ]
+        }
+      },
+      "conflicts_with": null,
+      "container": null,
+      "rename": [],
+      "auto_updates": null,
+      "deprecated": false,
+      "deprecation_date": null,
+      "deprecation_reason": null,
+      "deprecation_replacement_formula": null,
+      "deprecation_replacement_cask": null,
+      "deprecate_args": null,
+      "disabled": false,
+      "disable_date": null,
+      "disable_reason": null,
+      "disable_replacement_formula": null,
+      "disable_replacement_cask": null,
+      "disable_args": null,
+      "tap_git_head": null,
+      "languages": [],
+      "ruby_source_path": "Casks/openconnect-ui.rb",
+      "ruby_source_checksum": {
+        "sha256": "9e97b10eb62c2e78b6afd891505b1af97e6f09e21b6b27bf9f4b077e5a8ac898"
+      },
+      "variations": {
+        "golden_gate": {
+          "url": "https://github.com/ofsazib/openconnect-ui/releases/download/v1.2.3/OpenConnect-UI-1.2.3-x86_64.zip",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "tahoe": {
+          "url": "https://github.com/ofsazib/openconnect-ui/releases/download/v1.2.3/OpenConnect-UI-1.2.3-x86_64.zip",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "sequoia": {
+          "url": "https://github.com/ofsazib/openconnect-ui/releases/download/v1.2.3/OpenConnect-UI-1.2.3-x86_64.zip",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "sonoma": {
+          "url": "https://github.com/ofsazib/openconnect-ui/releases/download/v1.2.3/OpenConnect-UI-1.2.3-x86_64.zip",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "x86_64_linux": {
+          "url": "https://github.com/ofsazib/openconnect-ui/releases/download/v1.2.3/OpenConnect-UI-1.2.3-x86_64.zip",
+          "sha256": null
+        },
+        "arm64_linux": {
+          "sha256": null
+        }
+      },
+      "supported_platforms": [
+        "golden_gate",
+        "arm64_golden_gate",
+        "tahoe",
+        "arm64_tahoe",
+        "sequoia",
+        "arm64_sequoia",
+        "sonoma",
+        "arm64_sonoma"
+      ]
+    }
+  ]
+}

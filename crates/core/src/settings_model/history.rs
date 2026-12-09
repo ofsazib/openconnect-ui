@@ -10,8 +10,8 @@
 //!
 //! Rows are newest first (`history::newest_first`); the Profile column is the saved Profile's
 //! current name, or `deleted Profile` when no saved Profile has the id. Notes (closed):
-//! [`NO_SESSIONS`] for a loaded history with no record, [`UNREADABLE`] for a failed read or
-//! clear or no data directory. `Clear History` is enabled with no request in flight and a loaded
+//! [`UNREADABLE`] for a failed read or clear or no data directory. A loaded history with no
+//! record (also after a clear) has the empty row [`NO_CONNECTIONS`] instead. `Clear History` is enabled with no request in flight and a loaded
 //! history with at least one row, or after a failed read (a clear replaces the file).
 
 use crate::history::text::{duration_text, end_text, start_text};
@@ -20,8 +20,8 @@ use crate::login_item::WindowEpoch;
 use crate::profile::Profile;
 use crate::traffic::format_bytes;
 
-/// The note of an empty history.
-pub const NO_SESSIONS: &str = "No sessions yet";
+use super::text::NO_CONNECTIONS;
+
 /// The note of a history that could not be read (or cleared).
 pub const UNREADABLE: &str = "History could not be read";
 /// The confirm's question when the history could not be read (its size is unknown).
@@ -130,6 +130,9 @@ pub struct HistoryView {
     pub rows: Vec<HistoryRow>,
     /// The note under the button.
     pub note: Option<&'static str>,
+    /// The table's empty row ([`NO_CONNECTIONS`]): set only for a loaded history with no
+    /// record (task 045.03).
+    pub empty_row: Option<&'static str>,
     /// `Clear History`.
     pub clear_enabled: bool,
     /// The confirm's question while it is open.
@@ -255,14 +258,16 @@ impl HistoryTab {
             .map(|i| row(records[i].0, records[i].1, profiles))
             .collect();
         let note = match &self.load {
-            Load::Loaded(r) if r.is_empty() => Some(NO_SESSIONS),
             Load::Failed | Load::Unavailable => Some(UNREADABLE),
-            _ => None,
+            Load::NotLoaded | Load::Loading | Load::Loaded(_) => None,
         };
+        let empty_row =
+            matches!(&self.load, Load::Loaded(r) if r.is_empty()).then_some(NO_CONNECTIONS);
         HistoryView {
             tab: self.tab,
             rows,
             note,
+            empty_row,
             clear_enabled: self.clear_enabled(),
             confirm: self.confirm.then(|| match self.load {
                 Load::Loaded(_) => format!(
