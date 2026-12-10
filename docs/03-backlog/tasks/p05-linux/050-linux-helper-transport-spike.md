@@ -3,7 +3,7 @@ task: 050
 title: "[Spike] Linux Helper transport and install design"
 type: Spike
 priority: P2
-status: Ready
+status: In Progress
 epic: Linux support
 parent:
 depends_on: []
