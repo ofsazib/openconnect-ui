@@ -4,10 +4,11 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result                          | Duration | Log | Commit | Note                                   |
-| ---------------- | ---- | ------------------- | ------------------------------- | -------- | --- | ------ | -------------------------------------- |
-| 2026-12-10 14:52 | 0    | orchestrator        | pre-flight OK                   | —        | —   | —      | 050 merged (PR #106); no open PR       |
-| 2026-12-10 14:52 | 1    | orchestrator        | status In Progress              | —        | —   | —      | worktree slot 2                        |
+| When             | Step | Agent (model, mode)                   | Result             | Duration | Log             | Commit   | Note                                            |
+| ---------------- | ---- | ------------------------------------- | ------------------ | -------- | --------------- | -------- | ----------------------------------------------- |
+| 2026-12-10 14:52 | 0    | orchestrator                          | pre-flight OK      | —        | —               | —        | 050 merged (PR #106); no open PR                |
+| 2026-12-10 14:52 | 1    | orchestrator                          | status In Progress | —        | —               | —        | worktree slot 2                                 |
+| 2026-12-10 15:16 | 2    | task-implementer (Opus, build, fresh) | plan               | 24m      | 051-log-plan.md | b901725f | merged origin/dev at 1d00bb4c (ADR 0020 needed) |
 
 ## Decisions
 
@@ -18,3 +19,5 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 
 ## Related logs
 
+- [051-log-plan.md](051-log-plan.md)
+- [051-log-usage.md](051-log-usage.md)
