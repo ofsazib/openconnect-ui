@@ -63,6 +63,9 @@ fn entry_points_refuse() {
     // A `TrayIcon` needs the main thread and a running loop; the stub's signature is checked here
     // and its body is one `None`.
     let _: fn(&tray_icon::TrayIcon) -> Option<String> = status_item_autosave_name;
+    let _: fn(&tray_icon::TrayIcon, tray_icon::Icon) -> tray_icon::Result<()> = set_tray_icon;
+    let icon = tray_icon::Icon::from_rgba(vec![0; 4], 1, 1).unwrap();
+    let _builder = with_tray_icon(tray_icon::TrayIconBuilder::new(), icon);
     let made = Arc::new(Count(Mutex::new(0)));
     let m = Arc::clone(&made);
     let sink = move || -> Arc<dyn UiSink> {

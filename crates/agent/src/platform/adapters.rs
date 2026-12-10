@@ -25,6 +25,25 @@ use crate::runtime::lazy_store::LazyStore;
 use crate::runtime::sso::Launcher;
 use crate::runtime::system::SystemMonitor;
 
+/// The menu-bar item's builder with `icon` drawn as a template image (task 043's
+/// `with_icon_templated`, moved here from `ui::tray` in task 051).
+#[must_use]
+pub fn with_tray_icon(
+    builder: tray_icon::TrayIconBuilder,
+    icon: tray_icon::Icon,
+) -> tray_icon::TrayIconBuilder {
+    builder.with_icon_templated(icon)
+}
+
+/// Sets the menu-bar item's icon as a template image (`set_icon_templated`, moved here from
+/// `ui::tray` in task 051).
+///
+/// # Errors
+/// tray-icon's error.
+pub fn set_tray_icon(tray: &tray_icon::TrayIcon, icon: tray_icon::Icon) -> tray_icon::Result<()> {
+    tray.set_icon_templated(Some(icon))
+}
+
 /// The Dock presence adapter `ui::tray` drives (`DockDriver<PlatformDockPresence>`).
 pub type PlatformDockPresence = MacDockPresence;
 

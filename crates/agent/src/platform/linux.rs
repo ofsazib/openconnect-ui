@@ -70,6 +70,25 @@ pub fn status_item_autosave_name(_tray: &tray_icon::TrayIcon) -> Option<String> 
     None
 }
 
+/// Linux: the builder with `icon` as a plain image (unreachable: no item is built while
+/// [`event_loop`] refuses).
+#[must_use]
+pub fn with_tray_icon(
+    builder: tray_icon::TrayIconBuilder,
+    icon: tray_icon::Icon,
+) -> tray_icon::TrayIconBuilder {
+    builder.with_icon(icon)
+}
+
+/// Linux: sets `icon` as a plain image (unreachable: no item is built while [`event_loop`]
+/// refuses).
+///
+/// # Errors
+/// tray-icon's error.
+pub fn set_tray_icon(tray: &tray_icon::TrayIcon, icon: tray_icon::Icon) -> tray_icon::Result<()> {
+    tray.set_icon(Some(icon))
+}
+
 /// Linux: nothing is installed; `sink` is never called.
 pub fn install_app_handlers(_sink: &dyn Fn() -> Arc<dyn UiSink>) -> Option<AppHandlers> {
     None
@@ -645,6 +664,12 @@ pub mod egui_window {
 
         /// Unreachable (uninhabited).
         pub fn on_accesskit(&mut self, _event: &accesskit_winit::WindowEvent) {
+            match *self {}
+        }
+
+        /// Unreachable (uninhabited).
+        #[must_use]
+        pub fn repaint_at(&self) -> Option<Instant> {
             match *self {}
         }
 

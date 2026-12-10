@@ -64,7 +64,10 @@ mod wifi;
 #[cfg(target_os = "macos")]
 mod xpc;
 #[cfg(target_os = "macos")]
-pub use adapters::{PlatformDockPresence, adapters, install_app_handlers, uninstall_adapters};
+pub use adapters::{
+    PlatformDockPresence, adapters, install_app_handlers, set_tray_icon, uninstall_adapters,
+    with_tray_icon,
+};
 #[cfg(target_os = "macos")]
 pub use codesign::{control_signature, peer_audit_token};
 #[cfg(target_os = "macos")]
@@ -84,8 +87,8 @@ pub use linux::{
     DockGuard, HomeError, InstanceLock, NotRespondingAlert, PlatformAlert, PlatformDockPresence,
     ReopenGuard, adapters, app_support_dir, control_signature, debug_assert_off_main, egui_window,
     event_loop, files, home_var, install_app_handlers, install_hotkey_handler, main_desktop,
-    main_hotkeys, peer_audit_token, primary_visible_area, status_item_autosave_name, uninstall,
-    uninstall_adapters, xpc,
+    main_hotkeys, peer_audit_token, primary_visible_area, set_tray_icon, status_item_autosave_name,
+    uninstall_adapters, with_tray_icon, xpc,
 };
 #[cfg(target_os = "macos")]
 pub use login_item::MacLoginItem;

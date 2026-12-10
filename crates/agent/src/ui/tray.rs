@@ -1376,8 +1376,8 @@ impl TrayApp {
             if fail {
                 anyhow::bail!("cannot create the menu-bar item: test failure");
             }
-            TrayIconBuilder::new()
-                .with_icon_templated(icon_of(&view)?)
+            // Task 051: the icon is set through the platform (macOS: a template image).
+            crate::platform::with_tray_icon(TrayIconBuilder::new(), icon_of(&view)?)
                 .with_tooltip("OpenConnect UI")
                 .with_autosave_name(AUTOSAVE_NAME)
                 .build()
@@ -1405,7 +1405,7 @@ impl TrayApp {
                     return Ok(());
                 };
                 if (shown.view.icon, shown.view.frame) != (view.icon, view.frame) {
-                    tray.set_icon_templated(Some(icon_of(&view)?))
+                    crate::platform::set_tray_icon(tray, icon_of(&view)?)
                         .context("cannot set the tray icon")?;
                 }
                 shown.view = view;
