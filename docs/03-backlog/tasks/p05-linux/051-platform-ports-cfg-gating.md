@@ -58,7 +58,7 @@ behaviour change on macOS.**
 
 - Every OS API call (objc2, security-framework, xpc, SMAppService, CoreWLAN, pf, NSWorkspace) sits under `cfg(target_os = "macos")` in a `platform/` adapter; a `grep` over `crates/*/src` outside `platform/` finds none (NFR-PLAT-004).
 - Existing tests pass with their assertions unchanged; a test file changes only in `use` paths. The reviewer checks `git diff` on `*tests*` (NFR-PLAT-004).
-- New contract tests run each port's macOS adapter and assert the same results as before (Keychain round trip with a test service name, Helper `ping` over XPC against the test Helper) (NFR-PLAT-004).
+- New contract tests run each port's macOS adapter and assert the same results as before (Keychain round trip on a throwaway keychain file, scoped to that file (service stays the bundle id, §4c), Helper `ping` over XPC against the test Helper) (NFR-PLAT-004).
 - `PlatformCapabilities` on macOS reports every feature present; Settings and the popover show exactly the rows they show today (NFR-PLAT-004).
 - `cargo check --target x86_64-unknown-linux-gnu` succeeds for the workspace (stubs).
 - macOS no-regression: macOS `make check` is green; `release.yml` macOS jobs, `packaging/*.sh`, `packaging/brew-lock.txt` and the cask are unchanged (`git diff --stat`); no Linux-only crate appears in `cargo tree --target aarch64-apple-darwin`.
