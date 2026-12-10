@@ -460,3 +460,40 @@ scripts/merge-recheck.mjs --pre-review`, then the final writing run `make test` 
 | 8 Outbound order      | N/A — no outbound calls or jobs |
 | 4b Destructive steps  | pass                            | C1's `delete_all_*` on the production service: scoping by construction (one keychain per call) plus a second-file survival test (F4)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | 9 Stale text          | pass                            | no open decision; D1 dropped (applied in ec4a41ef); P10 states the one escalation trigger instead of a guess                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+
+## Fix Round 2
+
+**Approach (approach: change, F1 is G1's first bypass): a closed list plus stated limits.** Rule (b)
+no longer looks for `consts::OS` / `consts::FAMILY` (a deny detector whose no-match branch passed).
+It refuses every path segment, `use` tree segment and `use` leaf named `consts` (after removing
+`r#`), in expression, type, pattern, macro, `use` and attribute-argument paths. The only allowed
+`consts` is at index 2 after `std`|`core` then `f32`|`f64` (`consts_allowed`, 4 literal prefixes).
+Every other position or prefix falls to the refusing branch: `Checker::consts` and the
+`UseTree::Path` / `use_leaf` arms push `runtime OS detection consts`. Rust name resolution reaches
+`std::env::consts` only through a path or `use` that names `consts` (a direct path, a rename, `self`
+in a group, a glob under it, or a glob of `env` followed by `consts::…`), so every way of binding
+the module in a checked file is refused where it is named.
+Stated limits (plan Known limit 5, app.md, the test's module docstring): a `consts` item that a
+platform file or another crate re-exports under another name; macro arguments and `macro_rules!`
+bodies (already listed); OS detection by other means (uname, file probes, env vars). Rule 5 test:
+`mod m { pub mod consts { … } } … m::consts::X`, a module defined in the test, is refused.
+
+| finding | rule it breaks | class | siblings checked | change | test |
+| ------- | -------------- | ----- | ---------------- | ------ | ---- |
+| F1 aliased / glob `consts` passes rule (b) | `general.md` Guards rule 5: the default branch must refuse | a deny detector for a module path that never matches the module bound under another name | `use … as`, `{self as}`, `{self}`, glob, `{consts as}`, nested group, `env` alias, `env::*` glob, leading `::`, raw `r#consts`, attribute argument path, a `consts` module defined in the test, allow-list near misses (`f64` alias, `crate::f64`, index 3, `f128`) | rule (b) rewritten as above | T2c `os_detection_check_refuses_every_consts_binding`, 18 rows, each exact `runtime OS detection consts` × n; controls `std::f64::consts::TAU`, `std::f64::consts::*`, `std::f32::{consts::PI}`, `std::f32::consts::PI`, `::core::f64::consts::E`, field `s.consts` pass |
+| class sweep: other G1 names matched one way only | same class | rule (c) root with `r#objc2`; `#[r#cfg(…)]`, `std::cfg!`, `core::r#cfg!`, `#[cfg_attr(test, std::cfg(…))]`, `#[r#link_name]` | every name is compared after removing `r#` (`name`, `segments`); `cfg`, `cfg_attr`, `link`, `link_name` and `cfg!` match on the last path segment (`last_is`) | T2c `spelled` table, 7 rows with exact violations |
+
+Red: T2c's first row at 37e3cbe6's checker (`left: []`, `right: ["runtime OS detection consts"]`).
+Real-tree probes s09, s10, s25 and `r#objc2::f()` as untracked files under `crates/agent/src` →
+each listed by `os_selection_only_in_platform_files`; files deleted.
+
+Known limit 5 now reads: G1 does not read `macro_rules!` bodies, macro arguments, proc-macro output,
+`build.rs`, a `consts` item a platform file or another crate re-exports under another name, or OS
+detection other than through a `consts` module. Attribute arguments are read when they parse as a
+comma list of `syn::Meta`; a path inside a string or a non-`Meta` attribute argument is not.
+
+| doc fix | old | new |
+| ------- | --- | --- |
+| `docs/01-technical-specs/07-coding-standards/app.md:83-87` | "no path starts with a crate of the crate's macOS dependency table, and there is no `extern` block … `build.rs` or `tests/`)." | adds "no path or `use` names a `consts` module other than `std::f32` / `std::f64` / `core::f32` / `core::f64` `::consts` (so `std::env::consts` is refused however it is imported)" and the two limits |
+| `crates/core/tests/platform_gating.rs` module docstring | "a path ending in `consts::OS` or `consts::FAMILY`" | the `consts` rule, its allow-list, raw / last-segment matching, the limits |
+| task doc §8 Known limit 5 (orchestrator: implementer may not edit) | "runtime OS detection other than `std::env::consts::{OS, FAMILY}`" | the Known limit 5 text above |

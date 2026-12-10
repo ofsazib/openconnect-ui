@@ -82,9 +82,12 @@ another member's binary).
   stubs under `#[cfg(target_os = "linux")]` that return `ocui_core::Unsupported` or the port's
   refusing value (task 051), every other OS a `compile_error!`. Outside platform files a `cfg`
   names only `test`, `debug_assertions`, `doc`, `unix` or `feature`, no path starts with a crate of
-  the crate's macOS dependency table, and there is no `extern` block or `link` attribute
+  the crate's macOS dependency table, no path or `use` names a `consts` module other than
+  `std::f32` / `std::f64` / `core::f32` / `core::f64` `::consts` (so `std::env::consts` is refused
+  however it is imported), and there is no `extern` block or `link` attribute
   (`crates/core/tests/platform_gating.rs`, G1; it does not read macro arguments, `macro_rules!`
-  bodies, proc-macro output, `build.rs` or `tests/`).
+  bodies, proc-macro output, `build.rs` or `tests/`, a `consts` item a platform file or another
+  crate re-exports under another name, or OS detection by other means).
 - **Main thread.** On macOS the event loop runs on the main thread, and AppKit objects, the tray
   icon and the popover window are created and touched only there — the tray icon after the loop has
   started (with winit, at `StartCause::Init` at the earliest). Code that needs the main thread

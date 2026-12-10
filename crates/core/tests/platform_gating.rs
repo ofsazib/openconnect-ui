@@ -5,15 +5,22 @@
 //! everything else refused):
 //! - a `cfg` / `cfg_attr` / `cfg!` predicate naming anything but `test`, `debug_assertions`, `doc`,
 //!   `unix`, `feature = "<str>"` and the combinators `all`, `any`, `not`;
-//! - a path ending in `consts::OS` or `consts::FAMILY` (runtime OS detection);
+//! - a path, `use` tree or attribute argument path with a segment named `consts` (raw `r#consts`
+//!   too), except at index 2 of a path starting `std::f32`, `std::f64`, `core::f32` or `core::f64`
+//!   (runtime OS detection: `std::env::consts` is reachable only through a path or `use` that names
+//!   `consts`, so its binding under another name or a glob is refused at the `use`);
 //! - a path, `use` tree, `extern crate` or attribute path (also inside an attribute argument that
 //!   parses as a comma list of `syn::Meta`) whose first segment is a crate of the file's macOS set:
 //!   its crate's `cfg(target_os = "macos")` normal and dev dependencies (`-` → `_`), or for a
 //!   `crates/<dir>` that is not a workspace member the union over all members;
 //! - an `extern` block, or a `link` / `link_name` attribute.
 //!
+//! Names are compared after removing `r#`; a `cfg`, `cfg_attr`, `link` or `link_name` attribute or
+//! `cfg!` macro is matched on its last path segment (`std::cfg!` too).
+//!
 //! It does not read `macro_rules!` bodies, macro arguments, proc-macro output, `build.rs` or
-//! `tests/` (task 051 Known limit 5).
+//! `tests/`, nor a `consts` item re-exported under another name by a platform file or another
+//! crate, nor OS detection by other means (task 051 Known limit 5).
 //!
 //! G3: the agent's, the Helper's and `ocui`'s dependency tables are closed lists: one untargeted
 //! list and one `cfg(target_os = "macos")` list each; any other target table is refused.
@@ -30,6 +37,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
+use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::{Meta, Token};
@@ -162,10 +170,40 @@ fn ident_of(path: &syn::Path) -> Option<String> {
     path.get_ident().map(ToString::to_string)
 }
 
+/// An identifier's name without the raw-identifier `r#` prefix.
+fn name(i: &syn::Ident) -> String {
+    i.unraw().to_string()
+}
+
+/// Whether `path`'s last segment is `want` (raw prefix removed).
+fn last_is(path: &syn::Path, want: &str) -> bool {
+    path.segments.last().is_some_and(|s| name(&s.ident) == want)
+}
+
+/// Rule (b)'s allow-list: a `consts` segment at index `i` of `segs` passes only at index 2 after
+/// `std` or `core` and then `f32` or `f64`; every other position or prefix is refused.
+fn consts_allowed(segs: &[String], i: usize) -> bool {
+    i == 2
+        && matches!(segs[0].as_str(), "std" | "core")
+        && matches!(segs[1].as_str(), "f32" | "f64")
+}
+
+/// The violation of rule (b).
+const CONSTS: &str = "runtime OS detection consts";
+
 impl Checker<'_> {
     fn root(&mut self, name: &str, what: &str) {
         if self.macos.contains(name) {
             self.out.push(format!("{what} root {name}"));
+        }
+    }
+
+    /// Rule (b) over a whole path: one violation per `consts` segment off the allow-list.
+    fn consts(&mut self, segs: &[String]) {
+        for (i, s) in segs.iter().enumerate() {
+            if s == "consts" && !consts_allowed(segs, i) {
+                self.out.push(CONSTS.to_owned());
+            }
         }
     }
 
@@ -203,7 +241,7 @@ impl Checker<'_> {
     /// The path roots of an attribute argument meta (and its nested lists, when they parse).
     fn meta_roots(&mut self, meta: &Meta) {
         let path = meta.path();
-        if path.is_ident("cfg") {
+        if last_is(path, "cfg") {
             match meta {
                 Meta::List(l) => match l.parse_args::<Meta>() {
                     Ok(p) => self.pred(&p),
@@ -213,16 +251,18 @@ impl Checker<'_> {
             }
             return;
         }
-        if path.is_ident("cfg_attr") {
+        if last_is(path, "cfg_attr") {
             self.cfg_attr(meta);
             return;
         }
-        if path.is_ident("link") || path.is_ident("link_name") {
+        if last_is(path, "link") || last_is(path, "link_name") {
             self.out.push(format!("attribute {}", path_text(path)));
         }
-        if let Some(first) = path.segments.first() {
-            self.root(&first.ident.to_string(), "attribute path");
+        let segs = segments(path);
+        if let Some(first) = segs.first() {
+            self.root(first, "attribute path");
         }
+        self.consts(&segs);
         if let Meta::List(l) = meta
             && let Ok(items) = l.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
         {
@@ -252,14 +292,18 @@ impl Checker<'_> {
         match tree {
             syn::UseTree::Path(p) => {
                 let mut next = prefix.to_vec();
-                next.push(p.ident.to_string());
+                next.push(name(&p.ident));
                 if prefix.is_empty() {
-                    self.root(&p.ident.to_string(), "use");
+                    self.root(&next[0], "use");
+                }
+                if next[prefix.len()] == "consts" && !consts_allowed(&next, prefix.len()) {
+                    self.out.push(CONSTS.to_owned());
+                    return;
                 }
                 self.use_tree(&p.tree, &next);
             }
-            syn::UseTree::Name(n) => self.use_leaf(prefix, &n.ident.to_string()),
-            syn::UseTree::Rename(r) => self.use_leaf(prefix, &r.ident.to_string()),
+            syn::UseTree::Name(n) => self.use_leaf(prefix, &name(&n.ident)),
+            syn::UseTree::Rename(r) => self.use_leaf(prefix, &name(&r.ident)),
             syn::UseTree::Glob(_) => {}
             syn::UseTree::Group(g) => g.items.iter().for_each(|t| self.use_tree(t, prefix)),
         }
@@ -269,19 +313,23 @@ impl Checker<'_> {
         if prefix.is_empty() {
             self.root(name, "use");
         }
-        if prefix.last().is_some_and(|p| p == "consts") && (name == "OS" || name == "FAMILY") {
-            self.out
-                .push(format!("runtime OS detection consts::{name}"));
+        if name == "consts" {
+            let mut full = prefix.to_vec();
+            full.push(name.to_owned());
+            if !consts_allowed(&full, prefix.len()) {
+                self.out.push(CONSTS.to_owned());
+            }
         }
     }
 }
 
 fn path_text(p: &syn::Path) -> String {
-    p.segments
-        .iter()
-        .map(|s| s.ident.to_string())
-        .collect::<Vec<_>>()
-        .join("::")
+    segments(p).join("::")
+}
+
+/// A path's segment names (raw prefix removed).
+fn segments(p: &syn::Path) -> Vec<String> {
+    p.segments.iter().map(|s| name(&s.ident)).collect()
 }
 
 impl<'ast> Visit<'ast> for Checker<'_> {
@@ -290,7 +338,7 @@ impl<'ast> Visit<'ast> for Checker<'_> {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if mac.path.is_ident("cfg") {
+        if last_is(&mac.path, "cfg") {
             match mac.parse_body::<Meta>() {
                 Ok(p) => self.pred(&p),
                 Err(_) => self.out.push("cfg! predicate does not parse".to_owned()),
@@ -300,19 +348,13 @@ impl<'ast> Visit<'ast> for Checker<'_> {
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
-        let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let segs = segments(path);
         if (segs.len() >= 2 || path.leading_colon.is_some())
             && let Some(first) = segs.first()
         {
             self.root(first, "path");
         }
-        if segs.len() >= 2 {
-            let tail = &segs[segs.len() - 2..];
-            if tail[0] == "consts" && (tail[1] == "OS" || tail[1] == "FAMILY") {
-                self.out
-                    .push(format!("runtime OS detection consts::{}", tail[1]));
-            }
-        }
+        self.consts(&segs);
         syn::visit::visit_path(self, path);
     }
 
@@ -324,7 +366,7 @@ impl<'ast> Visit<'ast> for Checker<'_> {
     }
 
     fn visit_item_extern_crate(&mut self, e: &'ast syn::ItemExternCrate) {
-        self.root(&e.ident.to_string(), "extern crate");
+        self.root(&name(&e.ident), "extern crate");
         syn::visit::visit_item_extern_crate(self, e);
     }
 
@@ -387,7 +429,7 @@ fn os_selection_only_in_platform_files() {
 #[test]
 fn cfg_check_refuses_each_unknown_construct() {
     let set: BTreeSet<String> = ["test_os_crate".to_owned()].into();
-    let refused: [(&str, &[&str]); 25] = [
+    let refused: &[(&str, &[&str])] = &[
         (
             "#[cfg(target_os = \"macos\")] fn a(){}",
             &["cfg key target_os"],
@@ -409,14 +451,8 @@ fn cfg_check_refuses_each_unknown_construct() {
             "fn a() -> bool { cfg!(target_os = \"linux\") }",
             &["cfg key target_os"],
         ),
-        (
-            "fn a() -> &'static str { std::env::consts::OS }",
-            &["runtime OS detection consts::OS"],
-        ),
-        (
-            "use std::env::consts::FAMILY as F;",
-            &["runtime OS detection consts::FAMILY"],
-        ),
+        ("fn a() -> &'static str { std::env::consts::OS }", &[CONSTS]),
+        ("use std::env::consts::FAMILY as F;", &[CONSTS]),
         ("#[cfg(feature)] fn a(){}", &["cfg key feature"]),
         ("#[cfg = \"x\"] fn a(){}", &["cfg is not a list"]),
         ("fn a( {", &["file does not parse"]),
@@ -473,9 +509,94 @@ fn cfg_check_refuses_each_unknown_construct() {
         "use crate::test_os_crate::X;",
         "fn a() { other_crate::f() }",
         "fn a() { let test_os_crate = 1; let _ = test_os_crate; }",
+        "use std::f64::consts::TAU;",
+        "use std::f64::consts::*;",
+        "use std::f32::{consts::PI};",
+        "fn a() -> f32 { std::f32::consts::PI }",
+        "fn a() -> f64 { ::core::f64::consts::E }",
+        "fn a(s: S) -> u8 { s.consts }",
     ];
     for src in passing {
         assert_eq!(check_source(src, &set), Vec::<String>::new(), "{src}");
+    }
+}
+
+/// T2c (G1 rule (b), round-2 F1, guard rule 5): every way of naming or binding a `consts` module,
+/// and a `consts` module defined here, is refused at the `use` or the path; raw identifiers and
+/// qualified `cfg!` / attribute paths name the same thing as their plain spelling.
+#[test]
+fn os_detection_check_refuses_every_consts_binding() {
+    let set: BTreeSet<String> = ["test_os_crate".to_owned()].into();
+    let consts: [(&str, usize); 18] = [
+        (
+            "use std::env::consts as k; fn a()->bool{ k::OS == \"macos\" }",
+            1,
+        ),
+        (
+            "use std::env::consts::*; fn a()->bool{ OS == \"macos\" }",
+            1,
+        ),
+        (
+            "use std::env::consts::{self as k}; fn a()->bool{ k::OS == \"macos\" }",
+            1,
+        ),
+        (
+            "use std::env::consts::{self}; fn a()->&'static str{ consts::OS }",
+            2,
+        ),
+        (
+            "use std::env::consts; fn a()->&'static str{ consts::OS }",
+            2,
+        ),
+        ("use std::env::{consts as k};", 1),
+        ("use std::env::{consts::{OS as W}};", 1),
+        (
+            "use std::env as e; fn a()->&'static str{ e::consts::OS }",
+            1,
+        ),
+        ("use std::env::*; fn a()->&'static str{ consts::ARCH }", 1),
+        ("fn a()->&'static str{ ::std::env::consts::FAMILY }", 1),
+        ("fn a()->&'static str{ std::env::r#consts::OS }", 1),
+        ("use std::env::r#consts as k;", 1),
+        (
+            "mod m { pub mod consts { pub const X: u8 = 0; } } fn a()->u8{ m::consts::X }",
+            1,
+        ),
+        ("use std::f64 as e; fn a()->f64{ e::consts::PI }", 1),
+        ("fn a()->f64{ crate::f64::consts::PI }", 1),
+        ("fn a()->f64{ std::f64::x::consts::PI }", 1),
+        ("fn a()->f64{ std::f128::consts::PI }", 1),
+        ("#[x(std::env::consts::OS)] fn a(){}", 1),
+    ];
+    for (src, n) in consts {
+        assert_eq!(check_source(src, &set), vec![CONSTS; n], "{src}");
+    }
+    let spelled: [(&str, &[&str]); 7] = [
+        ("#[r#link_name = \"y\"] fn a(){}", &["attribute link_name"]),
+        (
+            "#[cfg_attr(test, std::cfg(target_os = \"macos\"))] fn a(){}",
+            &["cfg key target_os"],
+        ),
+        (
+            "fn a() { r#test_os_crate::f() }",
+            &["path root test_os_crate"],
+        ),
+        ("use r#test_os_crate::X;", &["use root test_os_crate"]),
+        (
+            "fn a() -> bool { std::cfg!(target_os = \"linux\") }",
+            &["cfg key target_os"],
+        ),
+        (
+            "fn a() -> bool { core::r#cfg!(target_os = \"linux\") }",
+            &["cfg key target_os"],
+        ),
+        (
+            "#[r#cfg(target_os = \"macos\")] fn a(){}",
+            &["cfg key target_os"],
+        ),
+    ];
+    for (src, want) in spelled {
+        assert_eq!(check_source(src, &set), want.to_vec(), "{src}");
     }
 }
 
