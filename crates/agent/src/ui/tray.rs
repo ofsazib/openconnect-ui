@@ -445,7 +445,7 @@ struct TrayApp {
     key_mods: ModifiersState,
     reopen: Option<crate::platform::ReopenGuard>,
     /// The Dock presence (task 046), built in `resumed` on the main thread.
-    dock: Option<DockDriver<crate::platform::MacDockPresence>>,
+    dock: Option<DockDriver<crate::platform::PlatformDockPresence>>,
     /// The Dock menu, the last-window answer and the quit handler (task 046).
     dock_guard: Option<crate::platform::DockGuard>,
     popover: PopoverState,
@@ -1496,17 +1496,14 @@ impl ApplicationHandler<UserEvent> for TrayApp {
         if self.reopen.is_some() {
             return;
         }
-        if let Some(mtm) = objc2::MainThreadMarker::new() {
-            self.reopen = Some(crate::platform::install_reopen_handler(
-                mtm,
-                Arc::new(ProxySink(Mutex::new(self.proxy.clone()))),
-            ));
-            // Task 046: the Dock presence, its menu and the quit handler.
-            self.dock = Some(DockDriver::new(crate::platform::MacDockPresence::new(mtm)));
-            self.dock_guard = Some(crate::platform::install_dock(
-                mtm,
-                Arc::new(ProxySink(Mutex::new(self.proxy.clone()))),
-            ));
+        // Task 051: the reopen handler, then (task 046) the Dock presence, its menu and the quit
+        // handler, each handler with its own sink; `None` off the main thread.
+        let proxy = self.proxy.clone();
+        let sink = move || -> Arc<dyn UiSink> { Arc::new(ProxySink(Mutex::new(proxy.clone()))) };
+        if let Some(handlers) = crate::platform::install_app_handlers(&sink) {
+            self.reopen = Some(handlers.reopen);
+            self.dock = Some(DockDriver::new(handlers.presence));
+            self.dock_guard = Some(handlers.dock_guard);
         } else {
             tracing::warn!(event = "reopen_handler_unavailable");
         }
@@ -1781,19 +1778,18 @@ pub fn run(opts: TrayOptions) -> Result<RunEnd> {
         proxy.clone(),
     )))));
     let hotkeys = crate::platform::main_hotkeys().context("not on the main thread")?;
-    let store = Arc::new(crate::runtime::lazy_store::LazyStore::new(
-        crate::KeychainStore::login,
-    ));
+    // Task 051: the OS adapters come from the platform module (macOS: as built here before).
+    let adapters = crate::platform::adapters();
     let control_dir = opts.marker_dir.clone();
     let controller = Controller::new(ControllerDeps {
         helper: opts.helper,
         profiles: opts.profiles,
         profiles_unreadable: opts.profiles_unreadable,
-        store,
+        store: adapters.store,
         profile_repo: opts.profile_repo,
         app_settings: opts.app_settings,
         settings_repo: opts.settings_repo,
-        login_item: Arc::new(crate::MacLoginItem),
+        login_item: adapters.login_item,
         desktop: Box::new(desktop),
         sink: Arc::new(ProxySink(Mutex::new(proxy.clone()))),
         log_dir: opts.log_dir,
@@ -1803,29 +1799,25 @@ pub fn run(opts: TrayOptions) -> Result<RunEnd> {
         clock: crate::runtime::reconnect::SystemClock,
         random: Box::new(crate::runtime::reconnect::StdRandom::new()),
         marker_dir: opts.marker_dir.clone(),
-        monitors: vec![
-            Box::new(crate::MacPowerMonitor),
-            Box::new(crate::MacNetworkMonitor),
-            Box::new(crate::MacWifiMonitor),
-        ],
+        monitors: adapters.monitors,
         suspend_wait: crate::runtime::reconnect::SUSPEND_WAIT,
-        notifier: Box::new(crate::MacNotifier::new()),
-        launcher: Arc::new(crate::PinnedLauncher::production()),
+        notifier: adapters.notifier,
+        launcher: adapters.launcher,
         sso_deadline: ocui_core::openconnect::sso::SSO_DEADLINE,
         totp_clock: Arc::new(crate::runtime::totp::SystemTotpClock),
-        wifi: Arc::new(crate::MacWifiInfo),
+        wifi: adapters.wifi,
         wifi_timeout: crate::runtime::reconnect::WIFI_READ_TIMEOUT,
-        location: Box::new(crate::MacLocationAccess::default()),
+        location: adapters.location,
         history: crate::runtime::history_worker::HistoryDeps {
-            table: Arc::new(crate::MacInterfaceTable),
-            zone: Arc::new(crate::MacLocalZone),
+            table: adapters.table,
+            zone: adapters.zone,
             dir: opts.marker_dir,
         },
         hotkeys: Box::new(hotkeys),
         helper_setup: Some(crate::ui::controller::HelperSetupDeps {
-            installer: Arc::new(crate::MacHelperInstaller::production()),
+            installer: adapters.installer,
             app_version: agent_version()?,
-            translocated: crate::platform::uninstall::running_app_translocated(),
+            translocated: adapters.translocated,
         }),
     })?;
     // Task 036: the `ocui` control socket in the same data directory.

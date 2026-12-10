@@ -14,10 +14,11 @@ name = "ocui_test_support"
 name = "fake-openconnect"
 path = "src/bin/fake-openconnect.rs"
 
-# Task 030.01: the XPC test client the cross-process tests run (ad-hoc signed copies as peers).
+# Task 030.01: the XPC test client the cross-process tests run (ad-hoc signed copies as peers);
+# macOS-only, under src/platform/ since task 051 (other OSes: exit 2).
 [[bin]]
 name = "xpc-probe"
-path = "src/bin/xpc-probe.rs"
+path = "src/platform/xpc_probe/main.rs"
 
 # Task 030.02 (G5): checks each slice of the release Helper against its closed import, library,
 # segment and section lists and for kernel-entry instructions in __TEXT,__text and __TEXT,__stubs
@@ -45,7 +46,7 @@ nix.workspace = true
 toml.workspace = true
 
 # A copy of [workspace.lints] with unsafe_code = "deny" instead of "forbid" (ADR 0012, task
-# 030.01): only the dev-only src/bin/xpc-probe.rs allows it (libxpc); src/lib.rs and
+# 030.01): only the dev-only src/platform/xpc_probe/macos.rs allows it (libxpc); src/lib.rs and
 # src/bin/fake-openconnect.rs forbid it. Keep the entries in step with the workspace table.
 [lints.rust]
 unsafe_code = "deny"

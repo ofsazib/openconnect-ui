@@ -33,20 +33,25 @@ tokio.workspace = true
 tracing.workspace = true
 tray-icon.workspace = true
 winit.workspace = true
+# ui::tray's UserEvent carries AccessKit events (task 011); cross-platform, untargeted since task 051.
+# rwh_06: egui-winit turns it on in the macOS graph; named here so the Linux build (no egui-winit)
+# compiles too (task 051).
+accesskit_winit = { workspace = true, features = ["rwh_06"] }
+# platform::ifstats: getifaddrs / if_data (task 027, ADR 0009); runtime::handover: ENOTCONN (task 037).
+# POSIX, untargeted since task 051.
+libc.workspace = true
+# platform::files: the cancelled-drop marker's open flags (O_NOFOLLOW, O_NONBLOCK; task 010 r2 F1);
+# platform::codesign: the control socket peer's audit token (LOCAL_PEERTOKEN, task 036); instance and
+# ui::controller: geteuid. POSIX, untargeted since task 051.
+nix = { workspace = true, features = ["socket"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-accesskit_winit.workspace = true
 # platform::power: the NSWorkspace sleep/wake observer's block (task 014, ADR 0007).
 block2.workspace = true
 core-foundation.workspace = true
 exacl.workspace = true
 # platform::hotkey (task 024, ADR 0011): the toggle shortcut through Carbon RegisterEventHotKey.
 global-hotkey.workspace = true
-# platform::ifstats: getifaddrs / if_data (task 027, ADR 0009).
-libc.workspace = true
-# platform::files: the cancelled-drop marker's open flags (O_NOFOLLOW, O_NONBLOCK; task 010 r2 F1);
-# platform::codesign: the control socket peer's audit token (LOCAL_PEERTOKEN, task 036).
-nix = { workspace = true, features = ["socket"] }
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 objc2.workspace = true

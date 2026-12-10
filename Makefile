@@ -30,7 +30,7 @@ if [ -n "$${HEAVY_LOCK_HELD:-}" ]; then $(1); else $(LOCK) $(2) -- $(1); fi
 endef
 
 .PHONY: help fmt fmt-check lint typecheck test test-related security security-db check preflight \
-	tools-up tools-down x dev host-tools host-tools-ci build bundle bundle-openconnect helper-imports perf sign notarize dmg release release-adhoc helper-install helper-uninstall it
+	tools-up tools-down x dev host-tools host-tools-ci build bundle bundle-openconnect helper-imports perf sign notarize dmg release release-adhoc helper-install helper-uninstall it linux-check
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -186,6 +186,9 @@ helper-uninstall: ## Boot out the Helper's LaunchDaemon and remove its binary, p
 	@$(TOOLS) rust node
 	@id=$$(bash packaging/bundle-id.sh) && \
 		sudo bash packaging/helper-install.sh uninstall --bundle-id "$$id"
+
+linux-check: ## Task 051: the Linux stubs in an Ubuntu 24.04 container on the Docker context kiri (any other context refused, exit 2): cargo check --workspace for x86_64-unknown-linux-gnu, then a smoke of the native binaries' exits (host libs in the container: pkg-config, libgtk-3-dev; needs network; not part of check; scripts/linux-check.sh)
+	@bash scripts/linux-check.sh
 
 it: ## ocserv integration test: Docker, the installed Helper, sudo for the kill step (human-run, not part of check; scripts/it.sh)
 	@$(TOOLS) rust

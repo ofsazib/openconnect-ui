@@ -48,7 +48,7 @@ fn main() -> ExitCode {
         agent::profiles::data_dir().as_deref(),
         cli.activate_target(),
         ocui_core::instance::DEADLINES,
-        &agent::MacAlert,
+        &agent::PlatformAlert,
     ) {
         agent::instance::Start::Run(lock) => lock,
         agent::instance::Start::Exit(code) => return ExitCode::from(code),

@@ -435,7 +435,7 @@ fn pipe(service: &str) -> i32 {
     }
 }
 
-fn main() {
+pub(super) fn main() {
     // The probe's mode and service from its own argv (a test client), not a security decision.
     // nosemgrep: rust.lang.security.args.args
     let args: Vec<String> = std::env::args().skip(1).collect();

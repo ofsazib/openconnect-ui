@@ -21,6 +21,9 @@ pub mod sso;
 pub mod system;
 pub mod totp;
 
+/// The `HelperLink` port (task 051): the Agent → Helper transport, `link::Connector`.
+pub use link::Connector as HelperLink;
+
 use std::io::Write;
 use std::time::Duration;
 

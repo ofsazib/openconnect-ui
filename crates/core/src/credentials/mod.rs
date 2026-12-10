@@ -279,6 +279,8 @@ pub mod status {
     pub const DUPLICATE_ITEM: i32 = -25299;
     /// `errSecInvalidRecord`: the record was removed while the call ran (an overlapping delete).
     pub const INVALID_RECORD: i32 = -67701;
+    /// `errSecUnimplemented`: what the Linux stub store returns for every call (task 051).
+    pub const UNIMPLEMENTED: i32 = -4;
 }
 
 /// Maps an OS status code to a [`CredentialError`], by this closed table: `ITEM_NOT_FOUND` and

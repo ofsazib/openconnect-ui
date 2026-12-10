@@ -5,16 +5,14 @@
 //! rollover during the steps could recreate the Logs folder; task 029.01 Known limit 10).
 //!
 //! [`finish_after_quit`] runs [`ocui_core::uninstall::finish`] on one named thread
-//! (`ocui-uninstall`, joined: the Keychain calls must not run on the main thread) with the login
-//! keychain store, [`MacAppRemover::production`] and [`MacLoginItem`], and logs
+//! (`ocui-uninstall`, joined: the Keychain calls must not run on the main thread) with the
+//! platform's uninstall adapters (macOS: the login keychain store, `MacAppRemover::production`
+//! and `MacLoginItem`; task 051: `platform::uninstall_adapters`, called on that thread), and logs
 //! `uninstall_finished` with each step's end (`done`, `skipped`, `failed:<kind>`; no path, no
 //! Keychain value).
 
 use ocui_core::credentials::CredentialStore;
 use ocui_core::uninstall::{FinishReport, Step, StepEnd, UninstallPlan, finish};
-
-use crate::platform::MacAppRemover;
-use crate::{KeychainStore, MacLoginItem};
 
 /// Logs `uninstall_finished` with each step's end.
 pub fn log_report(report: &FinishReport) {
@@ -36,12 +34,12 @@ pub fn finish_after_quit(plan: UninstallPlan) -> Option<FinishReport> {
     let spawned = std::thread::Builder::new()
         .name("ocui-uninstall".to_owned())
         .spawn(move || {
-            let store = KeychainStore::login().ok();
+            let a = crate::platform::uninstall_adapters();
             let report = finish(
                 plan,
-                store.as_ref().map(|s| s as &dyn CredentialStore),
-                &MacAppRemover::production(),
-                &MacLoginItem,
+                a.store.as_deref().map(|s| s as &dyn CredentialStore),
+                a.remover.as_ref(),
+                a.login_item.as_ref(),
             );
             log_report(&report);
             report

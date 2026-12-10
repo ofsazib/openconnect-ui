@@ -19,7 +19,8 @@
 //! allows unsafe — ADR 0016), and the in-app uninstall's post-quit steps ([`uninstall`], task
 //! 029.01), and its Dock presence: the activation policy adapter, the Dock menu, the last-window
 //! answer and the quit Apple event handler (`platform::dock`, which allows unsafe — ADR 0018;
-//! task 046).
+//! task 046). These are the macOS adapters (`platform::reexports` lists the crate-root names);
+//! on Linux the same platform items come from `platform::linux`'s stubs (task 051).
 //!
 //! The crate's lint level for `unsafe_code` is `deny` (its own lint table); every module below
 //! forbids it except `platform`, which forbids it in every submodule except `login_item`,
@@ -47,11 +48,7 @@ pub mod ui;
 #[forbid(unsafe_code)]
 pub mod uninstall;
 
-pub use platform::{
-    InstanceLock, KeychainOpenError, KeychainStore, MacAlert, MacHelperInstaller, MacHotkeys,
-    MacInterfaceTable, MacLocalZone, MacLocationAccess, MacLoginItem, MacNetworkMonitor,
-    MacNotifier, MacPowerMonitor, MacWifiInfo, MacWifiMonitor, NotRespondingAlert, PinnedLauncher,
-};
+pub use platform::reexports::*;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

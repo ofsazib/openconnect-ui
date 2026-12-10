@@ -22,7 +22,8 @@
 //! menu-bar popover's item model, state table and placement ([`popover`], task 043) and the
 //! menu-bar item's autosave name and one-shot place check ([`status_item`], task 043.02), the in-app
 //! uninstall's confirmation model and post-quit steps ([`uninstall`], task 029.01) and the
-//! Helper's self-removal record, decision and fixed paths ([`self_removal`], task 029.01). It depends on
+//! Helper's self-removal record, decision and fixed paths ([`self_removal`], task 029.01), and what each OS build
+//! offers ([`platform`]: [`PlatformCapabilities`], [`Unsupported`], task 051). It depends on
 //! no OS crate and no async runtime, so its tests run on any Unix machine.
 
 #![forbid(unsafe_code)]
@@ -51,6 +52,7 @@ pub mod otp_auto;
 pub mod otp_prompt;
 #[cfg(unix)]
 pub mod password_prompt;
+pub mod platform;
 pub mod popover;
 pub mod profile;
 pub mod reconnect;
@@ -68,6 +70,8 @@ pub mod trust_model;
 pub mod tunnel;
 pub mod ui_model;
 pub mod uninstall;
+
+pub use platform::{PlatformCapabilities, Unsupported};
 
 /// The app's bundle id, read at build time from `[workspace.metadata.app] bundle-id` in the
 /// workspace `Cargo.toml` (the one place it is written).

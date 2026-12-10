@@ -23,3 +23,15 @@ pub fn fchown_root_wheel(file: &File) -> io::Result<()> {
 pub fn is_root() -> bool {
     nix::unistd::geteuid().is_root()
 }
+
+/// macOS serves the Helper's XPC Mach service (the Linux stub refuses; task 051).
+///
+/// # Errors
+/// None on macOS.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as the Linux stub, which refuses"
+)]
+pub fn serve_supported() -> Result<(), ocui_core::Unsupported> {
+    Ok(())
+}

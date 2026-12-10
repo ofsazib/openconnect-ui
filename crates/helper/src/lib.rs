@@ -44,13 +44,19 @@ use ocui_core::logging::{FileSpec, LogLevel, Sink};
 /// The one-shot install mode (`--install-openconnect`, task 031): `None` when the flag is
 /// absent (the daemon runs). Otherwise the exit status after writing one line: `0` with
 /// `helper: openconnect copy installed (<n> files)` on stdout; `1` with `helper: <reason>` on
-/// stderr when the install refused or failed; `2` with `helper: --install-openconnect must run
+/// stderr when the install refused or failed (also `helper: not supported on this OS yet` on an
+/// OS without a Helper adapter, Linux, before any other step; task 051); `2` with `helper: --install-openconnect must run
 /// as root` when the effective uid is not 0 (in a debug build, `--test-install-root <dir>`
 /// installs under `<dir>` with the euid and egid as owner instead, without root).
 #[must_use]
 pub fn install_openconnect(cli: &cli::Cli) -> Option<u8> {
     use std::io::Write as _;
     let src = cli.install_openconnect.as_deref()?;
+    // Task 051: no install on an OS without a Helper adapter (Linux), before any file step.
+    if let Err(e) = platform::serve_supported() {
+        let _ = writeln!(io::stderr(), "helper: {e}");
+        return Some(1);
+    }
     let target = install_target(cli);
     let Some((root, owner)) = target else {
         let _ = writeln!(
@@ -139,11 +145,15 @@ pub fn resolve_allowed_uid(
 /// build` once. It creates no directory and binds no socket (task 030.02).
 ///
 /// # Errors
-/// An unreadable console user, a refused allowed uid, or a code requirement libxpc refuses.
+/// An OS without a Helper adapter (`not supported on this OS yet`, Linux; task 051), an
+/// unreadable console user, a refused allowed uid, or a code requirement libxpc refuses.
 pub fn start(
     cli: &cli::Cli,
     console_uid: impl FnOnce() -> io::Result<u32>,
 ) -> Result<server::Bound> {
+    // Task 051: an OS without a Helper adapter (Linux) stops here, before the allowed uid, the
+    // plan, the kill switch or the self-check are built.
+    platform::serve_supported()?;
     start_with(cli, console_uid, platform::euid(), BUILD_SIGNATURE_POLICY)
 }
 

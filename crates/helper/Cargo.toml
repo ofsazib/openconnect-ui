@@ -16,8 +16,6 @@ test-uses-bins = ["agent", "ocui-test-support"]
 [dependencies]
 ocui-core.workspace = true
 anyhow.workspace = true
-# platform::xpc (task 030.01, ADR 0012): the libxpc event handlers and barriers as blocks.
-block2.workspace = true
 clap.workspace = true
 exacl.workspace = true
 thiserror.workspace = true
@@ -28,6 +26,11 @@ nix = { workspace = true, features = ["net", "dir"] }
 sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+# Apple-only (task 051: kept out of the untargeted table so the Helper builds for Linux).
+[target.'cfg(target_os = "macos")'.dependencies]
+# platform::xpc (task 030.01, ADR 0012): the libxpc event handlers and barriers as blocks.
+block2.workspace = true
 
 [dev-dependencies]
 # test-counters: `ocui_core::credentials::live_cookies` for the "no copy kept" tests (task 008).
