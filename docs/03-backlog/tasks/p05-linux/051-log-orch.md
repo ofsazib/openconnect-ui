@@ -12,6 +12,8 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 | 2026-12-10 15:21 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL                       | 4m       | 051-log-rev-r1-plan.md  | —        | F1–F5, F7 normal; F6 wording applied                                             |
 | 2026-12-10 15:58 | 2    | task-implementer (Opus, build, resumed) | plan                                    | 9m       | 051-log-plan.md         | 008664a8 | plan fix for r1 plan review                                                      |
 | 2026-12-10 15:58 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: FAIL (fixes stated, build) | 2m       | 051-log-rev-r1-plan2.md | —        | R1, R2 normal (linux-check stub docker, kiri-only allowlist); R3 wording applied |
+| 2026-12-10 16:18 | 2    | task-implementer (Opus, build, resumed) | partial                                 | 17m      | 051-log-imp-r1.md       | 3561b250 | plan fix R1/R2 (eefdd2b3) + build; 3 make test failures outside the diff         |
+| 2026-12-10 16:25 | 3    | orchestrator                            | known failures → treated as green       | —        | —                       | —        | the 3 tests fail at origin/dev deec1238 too → KF-025, KF-026                     |
 
 ## Decisions
 
@@ -26,10 +28,12 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 - 2026-12-10 15:58 — plan review r1 re-check FAIL: R1, R2 each have a stated fix and need no decision → no escalation; implementer resumed with `plan review: fix <log2>, then build`; round-1 code review checks R1, R2 by id
 - 2026-12-10 15:58 — applied R3 [wording] to the plan's D3 row, and D2 to task doc AC3 — reviewer accepted F4's fix
 - 2026-12-10 15:58 — plan notes accepted: Linux Helper stub types may drift from macOS ones (only `make linux-check` catches it; Known limit 2); G1 misses macOS crate paths in attribute arguments → T2 row if cheap, else Known limit 5
+- 2026-12-10 16:25 — implementer partial reason (3 failing tests the diff doesn't touch) checked per AGENT-RULES _Known failures_: ran them once at origin/dev deec1238 in a scratch worktree, and all 3 fail there → added KF-025, KF-026 (tracking `needed`), so the build counts as green and goes to review
 
 ## Related logs
 
 - [051-log-plan.md](051-log-plan.md)
 - [051-log-rev-r1-plan.md](051-log-rev-r1-plan.md)
 - [051-log-rev-r1-plan2.md](051-log-rev-r1-plan2.md)
+- [051-log-imp-r1.md](051-log-imp-r1.md)
 - [051-log-usage.md](051-log-usage.md)
