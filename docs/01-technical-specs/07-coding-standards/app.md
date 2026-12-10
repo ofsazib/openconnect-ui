@@ -20,7 +20,8 @@ HelperInstall (`helper_setup::HelperInstaller`), PowerEvents (`runtime::system::
 TrayUi (`ui::controller::Desktop`, `dock::DockPresence` and the platform module's main-thread items)
 and `ocui_core::PlatformCapabilities`. `make linux-check` (not in `check`) checks the Linux stubs in
 Docker on the Kiri context (`DOCKER_CONTEXT` must be `kiri`, the default; any other context is
-refused with exit 2); host libs `pkg-config` and `libgtk-3-dev`. Packaging:
+refused with exit 2); host libs `pkg-config` and `libgtk-3-dev` for the check, plus `libacl1-dev` for
+the smoke's native link. Packaging:
 a `.app` bundle (`packaging/bundle.sh`), `codesign` with the hardened runtime, `notarytool`.
 The toolchain runs on macOS itself (`process.docker_toolchain: false`): AppKit, codesign and
 notarytool don't exist in a Linux container.

@@ -14,7 +14,7 @@
 #      call); `DOCKER_HOST` is unset for the script's calls, so the context decides.
 #   3. One `docker run` of ubuntu:24.04 (pinned by digest) with the repo mounted read-only and a
 #      cargo cache volume: installs pkg-config and libgtk-3-dev (what tray-icon's gtk-sys build
-#      scripts probe), the rust-toolchain.toml channel with target x86_64-unknown-linux-gnu, then
+#      scripts probe) and libacl1-dev (exacl links libacl in the smoke's native build), the rust-toolchain.toml channel with target x86_64-unknown-linux-gnu, then
 #      (a) `cargo check --workspace --locked --target x86_64-unknown-linux-gnu` with
 #      PKG_CONFIG_ALLOW_CROSS=1 (nothing is linked for x86_64), and (b) a smoke of the binaries
 #      built for the container's own architecture: each entry point's exit status and stderr line
@@ -71,7 +71,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive CARGO_HOME=/cache/cargo RUSTUP_HOME=/cache/rustup
 export PATH=/cache/cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin CARGO_TARGET_DIR=/cache/target
 apt-get update -qq >/dev/null
-apt-get install -y -qq ca-certificates curl gcc pkg-config libgtk-3-dev >/dev/null
+apt-get install -y -qq ca-certificates curl gcc pkg-config libgtk-3-dev libacl1-dev >/dev/null
 if [ ! -x /cache/cargo/bin/rustup ]; then
 	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
 	sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none --no-modify-path >/dev/null
