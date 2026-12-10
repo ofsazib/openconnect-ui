@@ -1,16 +1,18 @@
 # 050 — orchestration log
 
-task: 050 · branch: task/050-linux-helper-transport-spike · security_sensitive: true · risk: high · started: 2026-12-10 14:25 · pr:
+task: 050 · branch: task/050-linux-helper-transport-spike · security_sensitive: true · risk: high · started: 2026-12-10 14:25 · pr: https://github.com/ofsazib/openconnect-ui/pull/106
 
 ## Timeline
 
-| When             | Step | Agent (model, mode) | Result                     | Duration | Log | Commit | Note                                                                                                                                                                                    |
-| ---------------- | ---- | ------------------- | -------------------------- | -------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-10 14:25 | 0    | orchestrator        | pre-flight OK              | —        | —   |        | no PR; depends_on none; branch up to date with origin/dev; linked worktree                                                                                                              |
-| 2026-12-10 14:25 | 1    | orchestrator        | status In Progress         | —        | —   |        | docs-only Spike: written by this session, no implementer/reviewer, no 6b                                                                                                                |
-| 2026-12-10 14:39 | 2    | orchestrator        | prototype done             | —        | —   |        | Kiri ubuntu:24.04 + systemd 255, openconnect 9.12 (apt), ocserv fixture on Kiri docker; Tunnel up under the hardened unit; hostile shapes refused; machine, container and image deleted |
-| 2026-12-10 14:39 | 2    | orchestrator        | ADR 0020 written           | —        | —   |        | docs only; claims list 57 lines cleared (050-log-claims.md); Prettier on ADR, orch log                                                                                                  |
-| 2026-12-10 14:39 | 6    | orchestrator        | status In Review, archived | —        | —   |        | no review findings → lessons.md unchanged; docs-only → no 6b, human merges                                                                                                              |
+| When             | Step | Agent (model, mode) | Result                     | Duration | Log | Commit  | Note                                                                                                                                                                                    |
+| ---------------- | ---- | ------------------- | -------------------------- | -------- | --- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-10 14:25 | 0    | orchestrator        | pre-flight OK              | —        | —   |         | no PR; depends_on none; branch up to date with origin/dev; linked worktree                                                                                                              |
+| 2026-12-10 14:25 | 1    | orchestrator        | status In Progress         | —        | —   |         | docs-only Spike: written by this session, no implementer/reviewer, no 6b                                                                                                                |
+| 2026-12-10 14:39 | 2    | orchestrator        | prototype done             | —        | —   |         | Kiri ubuntu:24.04 + systemd 255, openconnect 9.12 (apt), ocserv fixture on Kiri docker; Tunnel up under the hardened unit; hostile shapes refused; machine, container and image deleted |
+| 2026-12-10 14:39 | 2    | orchestrator        | ADR 0020 written           | —        | —   |         | docs only; claims list 57 lines cleared (050-log-claims.md); Prettier on ADR, orch log                                                                                                  |
+| 2026-12-10 14:39 | 6    | orchestrator        | status In Review, archived | —        | —   |         | no review findings → lessons.md unchanged; docs-only → no 6b, human merges                                                                                                              |
+| 2026-12-10 14:40 | 6    | orchestrator        | PR opened                  | —        | —   | 71c65e8 | https://github.com/ofsazib/openconnect-ui/pull/106                                                                                                                                      |
+| 2026-12-10 14:40 | 7    | orchestrator        | hand-off                   | —        | —   |         | not auto-merged (docs-only; human security review + merge); total 14m+                                                                                                                  |
 
 ## Decisions
 
