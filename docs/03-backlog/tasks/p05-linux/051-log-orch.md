@@ -4,19 +4,20 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                     | Result                                  | Duration | Log                     | Commit   | Note                                                                             |
-| ---------------- | ---- | --------------------------------------- | --------------------------------------- | -------- | ----------------------- | -------- | -------------------------------------------------------------------------------- |
-| 2026-12-10 14:52 | 0    | orchestrator                            | pre-flight OK                           | —        | —                       | —        | 050 merged (PR #106); no open PR                                                 |
-| 2026-12-10 14:52 | 1    | orchestrator                            | status In Progress                      | —        | —                       | —        | worktree slot 2                                                                  |
-| 2026-12-10 15:16 | 2    | task-implementer (Opus, build, fresh)   | plan                                    | 24m      | 051-log-plan.md         | b901725f | merged origin/dev at 1d00bb4c (ADR 0020 needed)                                  |
-| 2026-12-10 15:21 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL                       | 4m       | 051-log-rev-r1-plan.md  | —        | F1–F5, F7 normal; F6 wording applied                                             |
-| 2026-12-10 15:58 | 2    | task-implementer (Opus, build, resumed) | plan                                    | 9m       | 051-log-plan.md         | 008664a8 | plan fix for r1 plan review                                                      |
-| 2026-12-10 15:58 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: FAIL (fixes stated, build) | 2m       | 051-log-rev-r1-plan2.md | —        | R1, R2 normal (linux-check stub docker, kiri-only allowlist); R3 wording applied |
-| 2026-12-10 16:18 | 2    | task-implementer (Opus, build, resumed) | partial                                 | 17m      | 051-log-imp-r1.md       | 3561b250 | plan fix R1/R2 (eefdd2b3) + build; 3 make test failures outside the diff         |
-| 2026-12-10 16:25 | 3    | orchestrator                            | known failures → treated as green       | —        | —                       | —        | the 3 tests fail at origin/dev deec1238 too → KF-025, KF-026                     |
-| 2026-12-10 16:27 | 4    | task-reviewer (Opus, normal)            | FAIL                                    | 7m       | 051-log-rev-r1.md       | 69edaac3 | F1: G1 runtime-OS-detection rule misses aliased/glob `std::env::consts`          |
-| 2026-12-10 16:27 | 4    | task-reviewer (Opus, security)          | PASS                                    | 8m       | 051-log-rev-r1-sec.md   | 69edaac3 |                                                                                  |
-| 2026-12-10 16:27 | 5    | orchestrator                            | status Changes Requested                | —        | —                       | —        | round 2: full, approach: change                                                  |
+| When             | Step | Agent (model, mode)                     | Result                                     | Duration | Log                     | Commit   | Note                                                                             |
+| ---------------- | ---- | --------------------------------------- | ------------------------------------------ | -------- | ----------------------- | -------- | -------------------------------------------------------------------------------- |
+| 2026-12-10 14:52 | 0    | orchestrator                            | pre-flight OK                              | —        | —                       | —        | 050 merged (PR #106); no open PR                                                 |
+| 2026-12-10 14:52 | 1    | orchestrator                            | status In Progress                         | —        | —                       | —        | worktree slot 2                                                                  |
+| 2026-12-10 15:16 | 2    | task-implementer (Opus, build, fresh)   | plan                                       | 24m      | 051-log-plan.md         | b901725f | merged origin/dev at 1d00bb4c (ADR 0020 needed)                                  |
+| 2026-12-10 15:21 | 2    | task-reviewer (Opus, plan)              | plan review: FAIL                          | 4m       | 051-log-rev-r1-plan.md  | —        | F1–F5, F7 normal; F6 wording applied                                             |
+| 2026-12-10 15:58 | 2    | task-implementer (Opus, build, resumed) | plan                                       | 9m       | 051-log-plan.md         | 008664a8 | plan fix for r1 plan review                                                      |
+| 2026-12-10 15:58 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: FAIL (fixes stated, build)    | 2m       | 051-log-rev-r1-plan2.md | —        | R1, R2 normal (linux-check stub docker, kiri-only allowlist); R3 wording applied |
+| 2026-12-10 16:18 | 2    | task-implementer (Opus, build, resumed) | partial                                    | 17m      | 051-log-imp-r1.md       | 3561b250 | plan fix R1/R2 (eefdd2b3) + build; 3 make test failures outside the diff         |
+| 2026-12-10 16:25 | 3    | orchestrator                            | known failures → treated as green          | —        | —                       | —        | the 3 tests fail at origin/dev deec1238 too → KF-025, KF-026                     |
+| 2026-12-10 16:27 | 4    | task-reviewer (Opus, normal)            | FAIL                                       | 7m       | 051-log-rev-r1.md       | 69edaac3 | F1: G1 runtime-OS-detection rule misses aliased/glob `std::env::consts`          |
+| 2026-12-10 16:27 | 4    | task-reviewer (Opus, security)          | PASS                                       | 8m       | 051-log-rev-r1-sec.md   | 69edaac3 |                                                                                  |
+| 2026-12-10 16:27 | 5    | orchestrator                            | status Changes Requested                   | —        | —                       | —        | round 2: full, approach: change                                                  |
+| 2026-12-10 16:41 | 2    | task-implementer (Opus, fix, fresh)     | partial (quick: make test not run) → green | 5m       | 051-log-imp-r2.md       | 3e4ba733 | approach: closed list plus stated limits                                         |
 
 ## Decisions
 
@@ -38,6 +39,8 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 - 2026-12-10 16:27 — note (r1 normal): `HelperLink` alias unused yet → accept, intended by the plan (052/053 use it)
 - 2026-12-10 16:27 — note (r1 sec): no named test of the controller's `control_signature() == None` branch → defer to 053 (Linux control socket); unreachable on Linux now and refuses by construction
 - 2026-12-10 16:27 — note (r1 sec): transient `zzprobe051/` probe folder from the parallel reviewer → accept, gone at the end
+- 2026-12-10 16:41 — r2 implementer `partial` only because `make test` is blocked at run level quick (on AGENT-RULES' quick never-runs list) → not a failed check; its quick runs are green. `make security` was left out (DB missing), so the orchestrator ran `make security-db` + `make security` at 3e4ba733: exit 0, all scanners passed → treated as green
+- 2026-12-10 16:41 — approach: change pick (F1) — a closed list plus stated limits (G1 rule (b) refuses every `consts` except `std|core::f32|f64::consts`); limit sentence added to task doc §8 Known limits from the plan's doc-fix row
 
 ## Related logs
 
@@ -47,4 +50,5 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 - [051-log-imp-r1.md](051-log-imp-r1.md)
 - [051-log-rev-r1.md](051-log-rev-r1.md)
 - [051-log-rev-r1-sec.md](051-log-rev-r1-sec.md)
+- [051-log-imp-r2.md](051-log-imp-r2.md)
 - [051-log-usage.md](051-log-usage.md)

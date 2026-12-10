@@ -9,3 +9,4 @@ pr: (pending)
 | 1     | task-implementer | Opus  | build            | partial (known failures) | 202,826 | 23        | 16m 39s  |
 | 1     | task-reviewer    | Opus  | normal           | FAIL                     | 150,442 | 48        | 6m 45s   |
 | 1     | task-reviewer    | Opus  | security         | PASS                     | 108,800 | 49        | 7m 38s   |
+| 2     | task-implementer | Opus  | fix              | partial (quick)          | 74,887  | 20        | 4m 57s   |

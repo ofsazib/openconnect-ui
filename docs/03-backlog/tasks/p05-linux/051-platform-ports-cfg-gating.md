@@ -69,6 +69,7 @@ behaviour change on macOS.**
 - A port method on the Linux stub is called: returns `Unsupported` (an entry point of ours) or, inside a port trait with a fixed error enum, the stub table's value in 051-log-plan.md; never panics.
 - Known limits: the Linux build compiles but does nothing useful until 052–054.
 - Known limits: G1's `is_platform_file` exempts any path with a `platform` folder, or a file named `platform.rs`, at any depth, so a new `platform/` folder anywhere is outside the guard (review r1 note; tightening deferred to 054).
+- Known limits: G1 rule (b) refuses every `consts` path or `use` except `std`/`core` `::f32`/`::f64` `::consts`; it does not see a `consts` item re-exported under another name by a platform file or another crate, macro arguments, or OS detection by other means.
 
 ## 8b. Hostile shapes
 
