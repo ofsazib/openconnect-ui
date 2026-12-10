@@ -14,6 +14,9 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 | 2026-12-10 15:58 | 2    | task-reviewer (Opus, plan, resumed)     | plan review: FAIL (fixes stated, build) | 2m       | 051-log-rev-r1-plan2.md | —        | R1, R2 normal (linux-check stub docker, kiri-only allowlist); R3 wording applied |
 | 2026-12-10 16:18 | 2    | task-implementer (Opus, build, resumed) | partial                                 | 17m      | 051-log-imp-r1.md       | 3561b250 | plan fix R1/R2 (eefdd2b3) + build; 3 make test failures outside the diff         |
 | 2026-12-10 16:25 | 3    | orchestrator                            | known failures → treated as green       | —        | —                       | —        | the 3 tests fail at origin/dev deec1238 too → KF-025, KF-026                     |
+| 2026-12-10 16:27 | 4    | task-reviewer (Opus, normal)            | FAIL                                    | 7m       | 051-log-rev-r1.md       | 69edaac3 | F1: G1 runtime-OS-detection rule misses aliased/glob `std::env::consts`          |
+| 2026-12-10 16:27 | 4    | task-reviewer (Opus, security)          | PASS                                    | 8m       | 051-log-rev-r1-sec.md   | 69edaac3 |                                                                                  |
+| 2026-12-10 16:27 | 5    | orchestrator                            | status Changes Requested                | —        | —                       | —        | round 2: full, approach: change                                                  |
 
 ## Decisions
 
@@ -29,6 +32,12 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 - 2026-12-10 15:58 — applied R3 [wording] to the plan's D3 row, and D2 to task doc AC3 — reviewer accepted F4's fix
 - 2026-12-10 15:58 — plan notes accepted: Linux Helper stub types may drift from macOS ones (only `make linux-check` catches it; Known limit 2); G1 misses macOS crate paths in attribute arguments → T2 row if cheap, else Known limit 5
 - 2026-12-10 16:25 — implementer partial reason (3 failing tests the diff doesn't touch) checked per AGENT-RULES _Known failures_: ran them once at origin/dev deec1238 in a scratch worktree, and all 3 fail there → added KF-025, KF-026 (tracking `needed`), so the build counts as green and goes to review
+- 2026-12-10 16:27 — round 1 FAIL (normal F1: a guard bypass); security PASS → round 2 is `full` (a guard finding is never `small`), with `approach: change` (the first bypass of a guard), and a fresh Opus implementer (`mode: fix`) because the previous one's context was far past 150k tokens
+- 2026-12-10 16:27 — note (r1 normal): `is_platform_file` exempts any `platform` folder at any depth → defer to 054; a guard note, so it's written in the task doc's Known limits
+- 2026-12-10 16:27 — note (r1 normal): plan says `NoAlert`, code says `PlatformAlert` → accept, same behaviour
+- 2026-12-10 16:27 — note (r1 normal): `HelperLink` alias unused yet → accept, intended by the plan (052/053 use it)
+- 2026-12-10 16:27 — note (r1 sec): no named test of the controller's `control_signature() == None` branch → defer to 053 (Linux control socket); unreachable on Linux now and refuses by construction
+- 2026-12-10 16:27 — note (r1 sec): transient `zzprobe051/` probe folder from the parallel reviewer → accept, gone at the end
 
 ## Related logs
 
@@ -36,4 +45,6 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 - [051-log-rev-r1-plan.md](051-log-rev-r1-plan.md)
 - [051-log-rev-r1-plan2.md](051-log-rev-r1-plan2.md)
 - [051-log-imp-r1.md](051-log-imp-r1.md)
+- [051-log-rev-r1.md](051-log-rev-r1.md)
+- [051-log-rev-r1-sec.md](051-log-rev-r1-sec.md)
 - [051-log-usage.md](051-log-usage.md)

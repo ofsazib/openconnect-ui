@@ -3,7 +3,7 @@ task: 051
 title: "[Desktop] Move OS code behind platform ports with cfg gating"
 type: Task
 priority: P2
-status: In Progress
+status: Changes Requested
 epic: Linux support
 parent:
 depends_on: [050]
@@ -68,6 +68,7 @@ behaviour change on macOS.**
 
 - A port method on the Linux stub is called: returns `Unsupported` (an entry point of ours) or, inside a port trait with a fixed error enum, the stub table's value in 051-log-plan.md; never panics.
 - Known limits: the Linux build compiles but does nothing useful until 052–054.
+- Known limits: G1's `is_platform_file` exempts any path with a `platform` folder, or a file named `platform.rs`, at any depth, so a new `platform/` folder anywhere is outside the guard (review r1 note; tightening deferred to 054).
 
 ## 8b. Hostile shapes
 
