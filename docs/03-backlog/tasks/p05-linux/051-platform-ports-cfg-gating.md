@@ -21,18 +21,17 @@ created: 2026-12-10
 
 ## 1. Objective
 
-Put every macOS-only call behind a trait (port) with a macOS adapter compiled only on macOS and a
-Linux stub that returns `Unsupported`, so later tasks can add Linux adapters. **Pure move: no
+Put every macOS-only call behind a trait (port) with a macOS adapter compiled only on macOS and a Linux stub that returns `Unsupported` (or, inside a port trait with a fixed error enum, the port's existing refusing value; 051-log-plan.md stub table), so later tasks can add Linux adapters. **Pure move: no
 behaviour change on macOS.**
 
 ## 2. Scope
 
 - Ports (in `ocui-core` or the agent/helper `platform/` modules, following app.md):
   `CredentialStore` (Keychain), `HelperLink` (Agent → Helper transport), `HelperInstall`,
-  `PowerEvents` (sleep/wake), `TrayUi` (popover vs menu), and a `PlatformCapabilities` value
+  `PowerEvents` (sleep/wake), `TrayUi` (the platform module's main-thread items; the popover-vs-menu choice is task 054's), and a `PlatformCapabilities` value
   saying which features exist (kill switch, Trusted networks, launch at login, hotkey, update check).
 - Existing macOS code moves behind `#[cfg(target_os = "macos")]` adapters unchanged.
-- Linux stubs behind `#[cfg(target_os = "linux")]` returning `Unsupported` (no Linux behaviour yet).
+- Linux stubs behind `#[cfg(target_os = "linux")]` returning `Unsupported` or the port's existing refusing value (no Linux behaviour yet).
 - Workspace builds `cargo check --target x86_64-unknown-linux-gnu` for `ocui-core`, `agent`,
   `helper` (stub level; may need host libs, document which).
 - `app.md` Layout and Stack updated to name the ports.
@@ -67,7 +66,7 @@ behaviour change on macOS.**
 
 ## 8. Edge Cases
 
-- A port method on the Linux stub is called: returns `Unsupported`, never panics.
+- A port method on the Linux stub is called: returns `Unsupported` (an entry point of ours) or, inside a port trait with a fixed error enum, the stub table's value in 051-log-plan.md; never panics.
 - Known limits: the Linux build compiles but does nothing useful until 052–054.
 
 ## 8b. Hostile shapes
@@ -106,7 +105,7 @@ behaviour change on macOS.**
 - [ ] State transitions: N/A — no state machine changes.
 - [ ] Races: N/A — no new shared state; existing race tests unchanged.
 - [ ] Secrets: Given the `CredentialStore` port's value type, When formatted with Debug, Then it prints redacted.
-- [ ] Error paths: Given the Linux stub, When any port method is called, Then it returns `Unsupported`.
+- [ ] Error paths: Given the Linux stub, When each stub item in 051-log-plan.md's stub table is called, Then it returns that row's value (`Unsupported` or the port's refusing value), never panics.
 
 ### Desktop
 

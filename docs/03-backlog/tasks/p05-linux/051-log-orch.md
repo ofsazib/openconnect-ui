@@ -4,11 +4,12 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 
 ## Timeline
 
-| When             | Step | Agent (model, mode)                   | Result             | Duration | Log             | Commit   | Note                                            |
-| ---------------- | ---- | ------------------------------------- | ------------------ | -------- | --------------- | -------- | ----------------------------------------------- |
-| 2026-12-10 14:52 | 0    | orchestrator                          | pre-flight OK      | —        | —               | —        | 050 merged (PR #106); no open PR                |
-| 2026-12-10 14:52 | 1    | orchestrator                          | status In Progress | —        | —               | —        | worktree slot 2                                 |
-| 2026-12-10 15:16 | 2    | task-implementer (Opus, build, fresh) | plan               | 24m      | 051-log-plan.md | b901725f | merged origin/dev at 1d00bb4c (ADR 0020 needed) |
+| When             | Step | Agent (model, mode)                   | Result             | Duration | Log                    | Commit   | Note                                            |
+| ---------------- | ---- | ------------------------------------- | ------------------ | -------- | ---------------------- | -------- | ----------------------------------------------- |
+| 2026-12-10 14:52 | 0    | orchestrator                          | pre-flight OK      | —        | —                      | —        | 050 merged (PR #106); no open PR                |
+| 2026-12-10 14:52 | 1    | orchestrator                          | status In Progress | —        | —                      | —        | worktree slot 2                                 |
+| 2026-12-10 15:16 | 2    | task-implementer (Opus, build, fresh) | plan               | 24m      | 051-log-plan.md        | b901725f | merged origin/dev at 1d00bb4c (ADR 0020 needed) |
+| 2026-12-10 15:21 | 2    | task-reviewer (Opus, plan)            | plan review: FAIL  | 4m       | 051-log-rev-r1-plan.md | —        | F1–F5, F7 normal; F6 wording applied            |
 
 ## Decisions
 
@@ -16,8 +17,13 @@ task: 051 · branch: task/051-platform-ports-cfg-gating · security_sensitive: t
 - 2026-12-10 14:52 — risk: high — task doc front matter
 - 2026-12-10 14:52 — plan review: yes — risk high (always); also estimate 5 ≥ 3
 - 2026-12-10 14:52 — security pass at round 1: yes — risk high (always)
+- 2026-12-10 15:21 — plan review r1 FAIL: applied F6 [wording] plus D1 to task doc §1, §2, §8, §13 — reviewer's exact text
+- 2026-12-10 15:21 — D2 (AC3 throwaway keychain file) not applied yet — reviewer: only after F4 is closed
+- 2026-12-10 15:21 — F2: chose option 1 (gate the macOS-only Helper modules, at least `pf`, under macOS cfg) over rewording AC1 — keeps AC1 as written, no spec change
+- 2026-12-10 15:21 — plan notes: G4 dead_code wording, C2 skip behaviour → passed to the implementer with the fix; Linux deny.toml coverage → defer to 054
 
 ## Related logs
 
 - [051-log-plan.md](051-log-plan.md)
+- [051-log-rev-r1-plan.md](051-log-rev-r1-plan.md)
 - [051-log-usage.md](051-log-usage.md)
