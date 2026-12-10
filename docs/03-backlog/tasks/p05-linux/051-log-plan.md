@@ -3,6 +3,19 @@
 task: 051 · branch: task/051-platform-ports-cfg-gating · risk: high · run: quick · round: 1 ·
 plan review: yes
 
+## Plan review round 1 (051-log-rev-r1-plan.md) — what changed
+
+| finding | fix in this plan |
+| --- | --- |
+| F1 | G1 also refuses, outside platform files, path / `use` / `extern crate` roots in the crate's macOS dependency table, `extern` blocks and `link` attributes; T2 rows with a test-defined crate; AC1 row cites G1 (the `rg` is evidence only) |
+| F2 | orchestrator option 1: `pf`, `state_file`, `installed_by`, `removal`, `copy_install` macOS-gated, Linux stubs (Helper section, stub table, Test table F2 row, Known limit 11) |
+| F3 | closed entry-point table (every binary and clap mode, Linux outcome, test), P11, Siblings rows |
+| F4 | C1 scoping: one-keychain-per-call construction, the existing tests, and a second-file survival test; D2 kept, conditional on F4 |
+| F5 | `make linux-check` defaults to the Kiri context, unsets `DOCKER_HOST`, refuses OrbStack (exit 2); T16, P12, D4, Known limit 16 |
+| F6 | applied by the orchestrator (ec4a41ef); D1 dropped |
+| F7 | T15 diffs `scripts/release/` too |
+| notes | G4 mechanism reworded (per-row assertions; `dead_code` only a backstop); C2 runs in `make check` and fails loudly without a launchd session; Known limit 6 names 053; Known limit 15 (Linux `deny` coverage → 054) |
+
 ## Research done for this plan (not code)
 
 | what | result |
@@ -133,12 +146,24 @@ contract_tests;`; `compile_error!` only under `not(any(macos, linux))`.
 
 "Returns `Unsupported`" (§8, §13) = `Unsupported` where the item's type is ours; inside a port trait
 whose error enum is fixed, the value in this table (no new enum variants: a new variant would change
-existing closed-list tests, against AC 2). Doc fix row D1 asks the orchestrator to reword §8.
+existing closed-list tests, against AC 2). The task doc's §1, §2, §8 and §13 say so since ec4a41ef.
 
-**Helper:** `platform/mod.rs`: existing modules unchanged; added `#[cfg(any(target_os = "linux",
-test))] #[forbid(unsafe_code)] mod linux;`, `#[cfg(target_os = "linux")] pub use linux::{console_uid, euid,
-fchown_root_wheel, is_root, serve_supported, xpc};` (so `crate::platform::xpc` names the stub and
-`server/`, `lib.rs` use lines stay as they are), `compile_error!` only for other OSes; macOS
+**Helper:** `platform/mod.rs` (round-1 plan review F2, orchestrator option 1): the five modules that
+run a macOS tool or write a macOS-only location get `#[cfg(target_os = "macos")]` on their existing
+`mod` lines, files unchanged — `pf` (runs `/sbin/pfctl`, `/usr/sbin/sysctl -n kern.bootsessionuuid`),
+`state_file` (the kill-switch state file under `/Library/Application Support/<bundle id>/`, root:wheel),
+`installed_by` (the `/Library/Application Support/<bundle id>/installed-by.toml` record),
+`removal` (the self-removal's file steps and `/bin/launchctl bootout`), `copy_install` (the root:wheel
+openconnect copy under `/Library/PrivilegedHelperTools/`). The four POSIX modules stay ungated:
+`ifaces` (`getifaddrs`), `process` (spawns the `Verified` binary, signals), `copy_check` (`fstat`/ACL
+checks of a path it is given), `openconnect` (`verify`: runs `copy_check` and `--version` on a path
+from core); they bind no macOS API and run no macOS tool themselves (the macOS paths they get are core
+data, Known limit 10), and on Linux nothing reaches them (gate, F3 table). Added `#[cfg(any(target_os =
+"linux", test))] #[forbid(unsafe_code)] mod linux;`, `#[cfg(target_os = "linux")] pub use linux::{console_uid,
+euid, fchown_root_wheel, is_root, serve_supported, xpc};` and `#[cfg(target_os = "linux")] pub(crate) use
+linux::{copy_install, installed_by, pf, removal, state_file};` (so `crate::platform::xpc`, `::pf`, … name
+the stubs and the `use` lines in `server/`, `lib.rs`, `killswitch.rs`, `self_check.rs` stay as they
+are), `compile_error!` only for other OSes; macOS
 `platform/macos.rs` gains `pub fn serve_supported() -> Result<(), Unsupported> { Ok(()) }`.
 `lib.rs`: `start()` calls `platform::serve_supported()?` first; `install_openconnect()` refuses with
 exit 1 (`helper: not supported on this OS yet`) after its `?` on the flag, when the gate refuses.
@@ -155,10 +180,30 @@ exit 1 (`helper: not supported on this OS yet`) after its `?` on the flag, when 
 | `xpc::XpcConnection` (`FrameTransport`) | `send` → `Err(LinkClosed)`, `cancel` nothing; `XpcConnRef::cancel` nothing |
 | `xpc::ListenOn` | `Service(&MachServiceName)` (as macOS, without the `cfg(test)` variant) |
 | `xpc::check_requirement(_)` | `Err(-1)` |
+| `pf::PlatformOps::new(pfctl, sysctl, state)` (`PfOps`) | `resolve` → `Err(ResolveFailed)`, `lan_ifaces` → empty, `pf` → `Err(PfError::Spawn(io::ErrorKind::Unsupported))`, `read_state` → `StateRead::DirRefused`, `write_state`/`delete_state` → `Err(io::ErrorKind::Unsupported)`, `boot_id` → `None`, `now` → `Instant::now()` (no process runs) |
+| `state_file::StateDir::new(dir, owner)` | holds nothing; no method besides `new` (only `PlatformOps` reads it) |
+| `installed_by::read(_, _)` | `Err(Refusal::Missing)` (the self-check stays disabled); `write`, `drop_record` → `Err(io::ErrorKind::Unsupported)` |
+| `removal::remove_files(_, _)` | `RemovalReport::default()` with no step run and `go_on` never asked; `spawn_bootout(_, _)` → `Err(io::ErrorKind::Unsupported)`; `RemovalReport` = the same field shape `self_check.rs` reads |
+| `copy_install::install_copy(_, _, _)` | `Err(copy_install::InstallError::Unsupported)` (the Linux module's own one-variant enum; `lib.rs` only prints it with `{e}`) |
 
-The Helper's POSIX modules (`copy_check`, `copy_install`, `ifaces`, `installed_by`, `openconnect`,
-`pf`, `process`, `removal`, `state_file`) keep compiling on both OSes; on Linux nothing reaches them,
-because `start` and `install_openconnect` stop at the gate first (Known limit 11).
+**Every Linux entry point (F3, closed list from the clap definitions: `crates/helper/src/cli.rs`,
+`crates/agent/src/cli.rs`, `crates/cli/src/args.rs`, and the workspace `[[bin]]`s):**
+
+| binary | mode / flag | Linux outcome | test |
+| --- | --- | --- | --- |
+| `helper` | `--help`, `--version` (clap) | prints, exit 0; no platform code | T14 smoke (`--help` → exit 0) |
+| `helper` | bad or unknown flag, install-mode conflict (`parse_checked`) | clap error, exit 2, before any platform code | T14 smoke (`--socket x` → exit 2) |
+| `helper` | `--install-openconnect <dir>` (+ debug `--test-install-root`) | gate → stderr `helper: not supported on this OS yet`, exit 1, before `install_target` | T14 smoke |
+| `helper` | every other flag set = serve (`--allowed-uid`, `--log-level`, the hidden debug `--read-timeout-ms`, `--test-openconnect-dir`, `--test-version-deadline-secs`, `--test-killswitch-dir`, `--test-self-check-root`, `--test-mach-service`, `--test-peer-requirement`) | `main` → `log_sink(is_root() = false)` (stderr) → `start()` → gate first → exit 1, same line; `resolve_allowed_uid`, `xpc_plan`, kill switch, self-check, tunnel config never built | T14 smoke (`--allowed-uid 1000`, and with `--test-killswitch-dir /tmp`) |
+| `agent` | `--help`, `--version`, bad flag | clap, exit 0 / 2 | T14 smoke (`--bogus` → exit 2) |
+| `agent` | `--ping-helper` (+ `--timeout-ms`, debug `--test-mach-service`) | stub `XpcConnector::open` → `ClientError::Io(Unsupported)`, exit 1 | T14 smoke |
+| `agent` | menu-bar launch: no flag, `--settings`, `--self-test-quit`, `--self-test-popover`, `--self-test-tray-place`, `--test-tray-fail`, `--perf-quit-after-secs` | logging to stderr (`home_var` → `None`), `instance::start(None)` → `Unlocked(NoHome)` (no file), `profiles`/`app_settings` open → `HomeError` (no file), then `tray::run` → `event_loop()` → exit 1 `cannot create the event loop: not supported on this OS yet`. Everything else (control socket, workers, Keychain, uninstall's `finish_after_quit`) runs only after the loop starts: unreachable | T14 smoke (no flag, `--self-test-quit`) |
+| `ocui` | `status`, `disconnect` | Helper link stub → `I/O error (Unsupported)`, ocui's error exit | T14 smoke (`ocui status` → non-zero, no panic) |
+| `ocui` | `list`, `connect <name>` | connects to the Agent socket path built from `HOME` (core data, a macOS path); no Agent → its existing "not running" error; connect only, nothing written | T14 smoke (`ocui list` → non-zero, no panic) |
+| `ocui` | `--help`, bad args | clap | — |
+| `xpc-probe` (test-support) | any | `xpc-probe: macOS only`, exit 2 | T14 smoke |
+| `fake-openconnect`, `helper-imports` (test-support, dev-only) | — | compile only (T14 step 1); run by no Linux step in 051 | Known limit 12 |
+| default | any flag not above | clap refuses it (exit 2) in all three binaries; no binary reads argv outside clap | clap |
 
 **test-support:** `src/bin/xpc-probe.rs` → `src/platform/xpc_probe/macos.rs` (content unchanged except
 `fn main` → `pub(super) fn main`); bin root `src/platform/xpc_probe/main.rs`: `#[cfg(target_os =
@@ -172,14 +217,17 @@ macOS: `cargo tree` for both Apple targets and `Cargo.lock` unchanged (checked, 
 No `cfg(target_os = "linux")` dependency table is added anywhere.
 
 **Linux check (`make linux-check`, new, not in `make check`):** `scripts/linux-check.sh` runs, in a
-Docker container (`ubuntu:24.04` pinned by digest; the `docker` CLI's current context, so
-`DOCKER_CONTEXT=kiri` works) with `pkg-config` and `libgtk-3-dev`, the pinned toolchain of
+Docker container (`ubuntu:24.04` pinned by digest) with `pkg-config` and `libgtk-3-dev`, on the
+Kiri Docker context (F5): the script sets `DOCKER_CONTEXT="${DOCKER_CONTEXT:-kiri}"`, unsets
+`DOCKER_HOST` for its own `docker` calls (so the context decides), and refuses a context whose name
+is `orbstack` or starts with `orbstack` with the one line `linux-check: Docker context <name> is not
+allowed; use kiri` on stderr and exit 2, before any `docker` call. With the pinned toolchain of
 `rust-toolchain.toml` plus target `x86_64-unknown-linux-gnu`: (1) `cargo check --workspace --locked
 --target x86_64-unknown-linux-gnu` with `PKG_CONFIG_ALLOW_CROSS=1` (no link); (2) a native-arch smoke:
 `cargo build -p agent -p helper`, then `helper --allowed-uid 1000` → exit 1 and stderr
 `helper: not supported on this OS yet`; `helper --install-openconnect /tmp` → exit 1, same line;
 `agent` → exit 1, stderr ending `cannot create the event loop: not supported on this OS yet`;
-`agent --ping-helper` → exit 1. Host libs documented in app.md: `pkg-config`, `libgtk-3-dev`
+`agent --ping-helper` → exit 1; plus every smoke row of the entry-point table above. Host libs documented in app.md: `pkg-config`, `libgtk-3-dev`
 (pulls glib, gdk, cairo, pango, atk, gdk-pixbuf) — what tray-icon's gtk-sys build scripts probe; the
 smoke's link may add `libayatana-appindicator3-dev` / `libxdo-dev` if the link names them (recorded
 in the impl log if so).
@@ -192,10 +240,10 @@ in the impl log if so).
 
 | id | guard | mechanism | invariant | threat line | closed allow-list | default branch |
 | --- | --- | --- | --- | --- | --- | --- |
-| G1 | OS selection only in platform files | parsed: new test `crates/core/tests/platform_gating.rs` walks every `crates/*/src/**/*.rs` (dir listing, so `crates/it` too), skips files with a `platform` path component or named `platform.rs`, `syn::parse_file`s the rest and visits every attribute (`cfg`, `cfg_attr` incl. nested `cfg`s in its attribute list), every `cfg!` macro, every path and `use` leaf | outside platform files, no cfg predicate names anything but the allow-list, and no path ends in `consts::OS` / `consts::FAMILY` | protects against macOS- or Linux-only code selected outside `platform/` (by `cfg` or `std::env::consts`); not against: cfgs inside `macro_rules!` bodies or proc-macro output, other runtime detection (`uname`, file probes), `build.rs`, `tests/` (macOS-only test files use `cfg(target_os)`) | cfg leaves `test`, `debug_assertions`, `doc`, `unix`, `feature = "<str>"`; combinators `all`, `any`, `not` | any other leaf (incl. one defined in the test, `made_up_key`), a predicate that doesn't parse as `syn::Meta`, a file that doesn't parse → a violation line `path:line: …` |
+| G1 | OS selection only in platform files | parsed: new test `crates/core/tests/platform_gating.rs` walks every `crates/*/src/**/*.rs` (dir listing, so `crates/it` too), skips files with a `platform` path component or named `platform.rs`, `syn::parse_file`s the rest and visits every attribute (`cfg`, `cfg_attr` incl. nested `cfg`s in its attribute list), every `cfg!` macro, every path (expression, type, pattern, macro path, `impl` trait), every `use` tree, every `extern crate`, every `extern` block (`ItemForeignMod`) and every attribute path (round-1 F1) | outside platform files: (a) no cfg predicate names anything but the allow-list; (b) no path ends in `consts::OS` / `consts::FAMILY`; (c) no path, `use` tree or `extern crate` starts with a crate of the file's macOS set = the names (`-` → `_`) of its crate's `cfg(target_os = "macos")` normal and dev dependencies from `cargo metadata`; for a `crates/<dir>` that is not a workspace member (`crates/it`), the union over all members (closed because G3 pins those tables). Today: agent `block2 core_foundation exacl global_hotkey egui_wgpu egui_winit objc2 objc2_app_kit objc2_foundation objc2_service_management objc2_user_notifications objc2_core_wlan objc2_core_location security_framework security_framework_sys system_configuration wgpu`; helper `block2`; test-support `block2`; core and cli none, with or without a leading `::`, so `use block2 as b;` is refused at the `use`; (d) no `extern` block and no `#[link]`, `#[link_name]` attribute (FFI only in platform files) | protects against an OS binding or FFI used, or OS selection done, outside `platform/`; not against: tokens inside `macro_rules!` bodies or macro arguments (e.g. a path inside `tracing::info!(…)`), proc-macro output, other runtime detection (`uname`, file probes), `build.rs`, `tests/` (macOS-only test files), a POSIX crate (`libc`, `nix`) used for a macOS-only call, a macOS tool run as a subprocess (Known limit 12) | cfg leaves `test`, `debug_assertions`, `doc`, `unix`, `feature = "<str>"`; combinators `all`, `any`, `not`; path roots: anything not in the macOS set | any other cfg leaf (incl. `made_up_key` defined in the test), a predicate that doesn't parse as `syn::Meta`, a path root in the macOS set, any `extern` block or `link` attribute, a file that doesn't parse → a violation line `path:line: …` |
 | G2 | Linux Helper serves nothing | by construction + one gate: `start()` and `install_openconnect()` call `platform::serve_supported()` first; Linux `xpc::Listener` never calls `on_peer` and `NewPeer` has a private field the stub never fills | on Linux no listener, kill-switch, self-check, file or install step runs | protects against a Linux Helper (root) running macOS paths (pfctl, `/Library`); not against a future Linux adapter that drops the gate (053 replaces it) | `serve_supported` passes only on macOS (`Ok(())`) | Linux → `Err(Unsupported)`, exit 1 |
 | G3 | target-gated dependency tables | parsed: `cargo metadata` JSON in `platform_gating.rs`, the `outside_closed_list` shape of `boundaries.rs` | agent, helper, cli each depend on exactly their closed untargeted list and macOS list; no other target table | protects against an Apple-only crate in an untargeted table (breaks Linux) and a Linux-only crate reaching Apple builds; not against a crate's own internal target deps | agent untargeted: `ocui-core anyhow clap egui thiserror tokio tracing tray-icon winit accesskit_winit libc nix`; agent macOS: `block2 core-foundation exacl global-hotkey egui-wgpu egui-winit objc2 objc2-app-kit objc2-foundation objc2-service-management objc2-user-notifications objc2-core-wlan objc2-core-location security-framework system-configuration wgpu`; helper untargeted: `ocui-core anyhow clap exacl thiserror nix sha2 tokio tracing`; helper macOS: `block2`; cli untargeted: `ocui-core agent clap nix serde_json thiserror tokio` | an unlisted `(name, target)` pair, any target string other than `cfg(target_os = "macos")` → named in the failure |
-| G4 | Linux stubs refuse | by construction: stub types implement the port traits (the compiler requires every method); unit tests in `platform/linux_tests.rs` (agent, helper) call every stub item and assert the table value; under `cfg(test)` on macOS, an item no test calls is `dead_code` and fails clippy `-D warnings` | every Linux stub item returns its table value, never panics | protects against a stub that fails open (e.g. `control_signature` serving unchecked, a stub store returning data); not against call-site drift on Linux (that's `make linux-check`) | the stub table above | n/a (no input) |
+| G4 | Linux stubs refuse | by construction: stub types implement the port traits (the compiler requires every method); the per-row assertions in `platform/linux_tests.rs` (agent, helper) are the check: one assertion per stub-table row, values as in the tables. `dead_code` (clippy `-D warnings` in the macOS test build) additionally flags an unused free function, inherent method or type of the stub module, but not an unused trait-impl method, so it is a backstop, not the check | every Linux stub item returns its table value, never panics | protects against a stub that fails open (e.g. `control_signature` serving unchecked, a stub store returning data); not against call-site drift on Linux (that's `make linux-check`) | the stub table above | n/a (no input) |
 | G7 | shipped `HelperEndpoint` holds only the libxpc connector | existing `tests/build_config.rs`, unchanged | as today, for macOS builds | unchanged; on Linux `crate::platform::xpc` names the stub module (Known limit 6). A macOS build can't use the same trick: `use linux::xpc` and `mod xpc` would clash; `use linux::xpc` exists only under `cfg(target_os = "linux")` | unchanged | unchanged |
 | NFR-SEC-002/003 | XPC peer check per message, fixed command set | existing; `platform/xpc.rs` (both crates) and `server/` not edited | unchanged | §8b: a move drops the per-message check | unchanged | unchanged |
 
@@ -203,13 +251,13 @@ in the impl log if so).
 
 | source | test | status |
 | --- | --- | --- |
-| AC1 OS calls only in `platform/` under cfg | G1 `platform_gating::os_selection_only_in_platform_files`: real tree → `[]` (red today: `ui/tray.rs` has no cfg but uses `objc2`, caught by T14 Linux check; `test-support/src/bin/xpc-probe.rs` has `extern "C"` FFI only allowed by the lint, caught by T14; G1's red is the unit table T2) + reviewer grep `rg -n 'objc2\|security_framework\|xpc_\|SMAppService\|CoreWLAN\|core_wlan\|pfctl\|NSWorkspace' crates/*/src -g '!**/platform/**' -g '!**/platform.rs'` lists only doc comments, string data and names (closed list in impl log) | planned |
-| AC1 guard rule 5 | T2 `platform_gating::cfg_check_refuses_each_unknown_construct`: table of sources defined in the test → exact violation lines: `#[cfg(target_os = "macos")] fn a(){}`, `#[cfg(made_up_key)] fn a(){}`, `#[cfg(all(test, target_arch = "x86_64"))] fn a(){}`, `#[cfg_attr(target_os = "linux", allow(dead_code))] fn a(){}`, `#[cfg_attr(test, cfg(target_vendor = "apple"))] fn a(){}`, `fn a() -> bool { cfg!(target_os = "linux") }`, `fn a() -> &'static str { std::env::consts::OS }`, `use std::env::consts::FAMILY as F;`, `#[cfg(feature)] fn a(){}` (bare `feature`), `#[cfg = "x"] fn a(){}`, an unparseable file; passing controls: `#[cfg(test)]`, `#[cfg(not(debug_assertions))]`, `#[cfg(any(test, unix))]`, `#[cfg(feature = "x")]`, `#[cfg(doc)]`, `#[cfg_attr(test, allow(dead_code))]` → `[]` | planned |
+| AC1 OS calls only in `platform/` under cfg | G1 `platform_gating::os_selection_only_in_platform_files`: real tree → `[]`; red before steps 6–7: `crates/agent/src/ui/tray.rs:1499: path root objc2` (rule c) and `crates/test-support/src/bin/xpc-probe.rs:45: path root block2`, `:53: extern block` (rules c, d). G1 is the AC1 check in `make check`; the reviewer grep below is extra evidence only: `rg -n 'objc2\|security_framework\|xpc_\|SMAppService\|CoreWLAN\|core_wlan\|pfctl\|NSWorkspace' crates/*/src -g '!**/platform/**' -g '!**/platform.rs'` lists only doc comments, string data and names (closed list in impl log) | planned |
+| AC1 guard rule 5 | T2 `platform_gating::cfg_check_refuses_each_unknown_construct`: table of sources defined in the test → exact violation lines: `#[cfg(target_os = "macos")] fn a(){}`, `#[cfg(made_up_key)] fn a(){}`, `#[cfg(all(test, target_arch = "x86_64"))] fn a(){}`, `#[cfg_attr(target_os = "linux", allow(dead_code))] fn a(){}`, `#[cfg_attr(test, cfg(target_vendor = "apple"))] fn a(){}`, `fn a() -> bool { cfg!(target_os = "linux") }`, `fn a() -> &'static str { std::env::consts::OS }`, `use std::env::consts::FAMILY as F;`, `#[cfg(feature)] fn a(){}` (bare `feature`), `#[cfg = "x"] fn a(){}`, an unparseable file; F1 rows, with a macOS set defined in the test (`["test_os_crate"]`, so no real name is needed): `use test_os_crate::Thing;`, `fn a() { test_os_crate::f() }`, `fn a() { ::test_os_crate::f() }`, `use test_os_crate as t;`, `extern crate test_os_crate as t;`, `fn a(_: test_os_crate::T) {}`, `impl test_os_crate::Tr for X {}`, `fn a() { test_os_crate::m!() }`, `unsafe extern "C" { fn f(); }`, `extern "C" {}`, `#[link(name = "x")] unsafe extern "C" {}`, `#[link_name = "y"] fn a(){}`; passing controls: `#[cfg(test)]`, `#[cfg(not(debug_assertions))]`, `#[cfg(any(test, unix))]`, `#[cfg(feature = "x")]`, `#[cfg(doc)]`, `#[cfg_attr(test, allow(dead_code))]`, `use libc::ENOTCONN;`, `use crate::test_os_crate::X;` (a local module, root `crate`), `fn a() { other_crate::f() }` → `[]`; T2b `platform_gating::macos_set_comes_from_metadata`: the agent's set computed from real metadata == the list in G1 (so a table change shows up here and in G3) | planned |
 | AC1 file selection | T3 `platform_gating::platform_file_classifier`: `crates/agent/src/platform/x.rs`, `crates/agent/src/platform/sub/y.rs`, `crates/core/src/platform.rs` skipped; `crates/agent/src/ui/platformish.rs`, `crates/agent/src/platforms/x.rs`, `crates/agent/src/platform_x.rs` checked | planned |
 | AC1 deps | G3 `platform_gating::dependency_tables_are_closed_lists` (real metadata → no outside entry) + `closed_list_refuses_each_unlisted_shape` (table: untargeted Apple crate, Linux-table crate, `cfg(unix)` table, unlisted crate → refused; listed pairs → pass) | planned |
 | AC2 existing tests unchanged | `git diff origin/dev...HEAD -- '*tests*' '*_tests.rs' 'crates/*/tests/**'`: only `use`-path lines changed (expected: none at all; xpc-probe's moved file is a non-test source whose `mod tests` is unchanged) — recorded in impl log | planned |
-| AC3 CredentialStore contract | C1 `crates/agent/tests/port_contracts.rs` `credential_store_contract_matches_the_fake` (macOS, worker thread): one script through `&dyn CredentialStore` — `get` missing → `NotFound`; `set`+`get` → same bytes; `set` twice → `has_password` true and one item; `set_cookie`/`get_cookie`; `set_totp`/`get_totp`; `delete_all_for_profile` → `3`; `delete_all_items` → `0`; recorded outcomes on `KeychainStore::in_file(throwaway)` == outcomes on `MemoryCredentialStore` | planned |
-| AC3 HelperLink contract | C2 `port_contracts.rs` `helper_link_pings_the_test_helper_over_xpc` (macOS, debug, login session as `xpc_helper_e2e.rs`): test Helper as a launchd job (`ocui_test_support::launchd`), `HelperEndpoint::test_service(service)` → `open()` through `Connector` → `Hello` then `Ping` → `Pong` with the Helper crate version | planned |
+| AC3 CredentialStore contract | C1 `crates/agent/tests/port_contracts.rs` `credential_store_contract_matches_the_fake` (macOS, worker thread): one script through `&dyn CredentialStore` — `get` missing → `NotFound`; `set`+`get` → same bytes; `set` twice → `has_password` true and one item; `set_cookie`/`get_cookie`; `set_totp`/`get_totp`; `delete_all_for_profile` → `3`; `delete_all_items` → exactly the items the script created on A, then `0`; recorded outcomes on `KeychainStore::in_file(throwaway A)` == outcomes on `MemoryCredentialStore`. **Scoping (F4):** the service stays the bundle id (task doc §4c: stored data unchanged), so the test must never reach another keychain: (1) by construction, every adapter call names one keychain (`platform/keychain.rs:6` module doc; `query()` at `:268-272` passes `.keychains(std::slice::from_ref(keychain))`, i.e. `kSecMatchSearchList` = that file only, and adds go to that keychain); (2) existing tests already run `delete_all_items` / `delete_all_for_profile` with the bundle-id service on a throwaway file on every `make check` (`delete_all_items_removes_only_our_service`, `delete_all_for_profile_removes_only_that_profile`) and `throwaway_keychain_stays_off_the_search_list` keeps the files off the user search list; (3) C1 adds `contract_touches_only_its_keychain_file`: a second throwaway keychain B is opened, the same profile id's password, cookie and TOTP plus an item of no Profile shape are planted in B under the bundle-id service, the whole script runs on A, then B holds exactly those 4 items with their exact bytes; profile ids are fresh v4 UUIDs, so `delete_all_for_profile` can't name a real Profile | planned |
+| AC3 HelperLink contract | C2 `port_contracts.rs` `helper_link_pings_the_test_helper_over_xpc` (macOS, debug, login session as `xpc_helper_e2e.rs`): test Helper as a launchd job (`ocui_test_support::launchd`), `HelperEndpoint::test_service(service)` → `open()` through `Connector` → `Hello` then `Ping` → `Pong` with the Helper crate version. Runs in `make check` (not `#[ignore]`d), like `xpc_helper_e2e.rs`; it does not skip: without a `gui/<uid>` or `user/<uid>` launchd domain `ocui_test_support::launchd` panics (`no gui/<uid> or user/<uid> launchd domain: the XPC tests need a login session`), so the test fails loudly (task 030.01 Known limit 11) | planned |
 | AC3 HelperInstall contract | C3 `platform/contract_tests.rs` `helper_install_adapter_outside_a_bundle`: `adapters().installer.locate(ScriptKind::Install)` from the test binary == `Err(Refusal::NotBundled)` (what `MacHelperInstaller::production()` returns outside a bundle; checked against `helper_install_tests.rs` before writing) and `uid()` == `Some(AllowedUid` of `getuid())` | planned |
 | AC3 PowerEvents contract | C4 `contract_tests.rs` `power_events_wiring_and_start`: `adapters().monitors` names in order == `["power", "network", "wifi"]`; the first (`MacPowerMonitor`) `start(sink)` → `Ok(_)`. Event delivery: existing `platform/power.rs` `observer_forwards_will_sleep_and_did_wake` (unchanged; posting needs `unsafe`, allowed only in that ADR 0007 module) | planned |
 | AC3 TrayUi contract | C5 `contract_tests.rs` `tray_ui_off_main_thread`: on a test thread `main_desktop()`, `main_hotkeys()`, `install_app_handlers(..)` are `None` (as before: they need the main thread); on the main thread: existing `tests/tray_quit.rs` (`--self-test-quit`) and the `--self-test-popover` test run the binary through `event_loop`, `main_desktop`, `install_app_handlers` (unchanged) | planned |
@@ -217,11 +265,13 @@ in the impl log if so).
 | AC4 rows unchanged | existing popover, settings and render tests (`crates/core/src/popover/tests.rs`, `settings_model/tests.rs`, `crates/agent/src/ui/render_tests.rs`) unchanged and green; no diff under `crates/core/src/{popover,settings_model,ui_model}` or `crates/agent/src/ui/*_view.rs` | planned |
 | AC5 Linux check | T14 `make linux-check` step 1: `cargo check --workspace --locked --target x86_64-unknown-linux-gnu` exit 0 | planned |
 | AC5 / §8 Linux wiring | T14 step 2 smoke: exits and stderr lines in Design → exit 1 each, no panic message (`panicked` absent) | planned |
+| F5 Kiri context | T16 `scripts/tests/linux-check.test.mjs` (node --test, run by `scripts/app-test.sh:73` in `make test`): the script run with a stub `docker` first on `PATH` that records its argv and environment: `DOCKER_CONTEXT=orbstack` → exit 2, stderr exactly `linux-check: Docker context orbstack is not allowed; use kiri`, stub never called; no `DOCKER_CONTEXT` → every recorded call has `DOCKER_CONTEXT=kiri`; `DOCKER_HOST=tcp://x` set → recorded calls have no `DOCKER_HOST`; `DOCKER_CONTEXT=kiri` → proceeds | planned |
 | AC6 macOS gate | `make check` green (reviewer; implementer runs the final writing `make test` only) | planned |
-| AC6 release untouched | T15 `git diff --stat origin/dev...HEAD -- .github/workflows/release.yml packaging/` → empty | planned |
+| AC6 release untouched | T15 `git diff --stat origin/dev...HEAD -- .github/workflows/release.yml packaging/ scripts/release/` → empty (`scripts/release/` holds the cask's sources: `render-cask.mjs`, `local-cask.mjs`, `cask-source-check.rb`, `cask-sudo-check.mjs`; the template is `packaging/homebrew/openconnect-ui.rb.in`; F7) | planned |
 | AC6 no Linux crate in Apple graph | T15 `cargo tree --workspace --locked -e normal,build,dev --prefix none --target {aarch64,x86_64}-apple-darwin` sorted, at the plan commit vs HEAD → identical; `Cargo.lock` unchanged; G3 (no Linux table) | planned |
 | AC7 manual macOS smoke | human, on a `make bundle` build (connect, disconnect, auto-reconnect after Wi-Fi off/on, Keychain credentials, Helper install/uninstall, popover, Settings, hotkey, kill switch toggle) | N/A — human QA step (task §11), listed for QA |
-| §8 Linux stub never panics, returns Unsupported | G4 agent `platform/linux_tests.rs` `every_stub_item_refuses` (one assertion per stub-table row, values above; `event_loop()` → `Err(Unsupported)` checked with `matches!`; `XpcConnector::open` → `ClientError::Io(Unsupported)`; `UnsupportedStore` all 16 methods → `Other(-4)`); helper `platform/linux_tests.rs` `every_stub_item_refuses` (`serve_supported` → `Err(Unsupported)`, `console_uid`/`fchown_root_wheel` → `Unsupported` kind, `is_root` → `false`, `Listener::start` reports `Invalid` once and never calls `on_peer`, `NewPeer::serve` never calls its handler, `XpcConnection::send` → `Err(LinkClosed)`, `check_requirement` → `Err(-1)`) | planned |
+| §8 Linux stub never panics, returns Unsupported | G4 agent `platform/linux_tests.rs` `every_stub_item_refuses` (one assertion per stub-table row, values above; `event_loop()` → `Err(Unsupported)` checked with `matches!`; `XpcConnector::open` → `ClientError::Io(Unsupported)`; `UnsupportedStore` all 16 methods → `Other(-4)`); helper `platform/linux_tests.rs` `every_stub_item_refuses` (`serve_supported` → `Err(Unsupported)`, `console_uid`/`fchown_root_wheel` → `Unsupported` kind, `is_root` → `false`, `Listener::start` reports `Invalid` once and never calls `on_peer`, `NewPeer::serve` never calls its handler, `XpcConnection::send` → `Err(LinkClosed)`, `check_requirement` → `Err(-1)`, every `pf::PlatformOps` method's value with `pfctl`/`sysctl` set to a path that doesn't exist and no process spawned, `installed_by::read` → `Err(Refusal::Missing)`, `write`/`drop_record` → `Unsupported` kind on a temp dir that stays empty, `removal::remove_files` → default report with `go_on` never called, `spawn_bootout` → `Unsupported` kind, `copy_install::install_copy` → `Err(InstallError::Unsupported)` with the destination temp dir still empty) | planned |
+| F2 macOS-only Helper modules gated | the five `mod` lines carry `#[cfg(target_os = "macos")]` (read in review; on Linux T14 step 1 compiles the stubs in their place, so a missing gate or stub fails there); `git diff origin/dev...HEAD -- crates/helper/src/platform/{pf,state_file,installed_by,removal,copy_install}.rs` and their `_tests.rs` → empty | planned |
 | §8 Known limit (Linux does nothing useful) | Known limit 1; smoke T14 | planned |
 | §8b refusals unchanged | `crates/helper/tests/hostile.rs` (`each_hostile_shape_gets_its_error_and_helper_keeps_serving`, `other_uid_is_dropped_without_a_reply`, `other_uid_subscribe_is_dropped`), `crates/helper/tests/xpc_e2e.rs` (`other_uid_allowed_refuses_every_message`, `wrong_identifier_is_refused`, `team_clause_refuses_identifier_match`, `unsigned_x86_64_peer_is_refused`), `crates/helper/src/server/xpc_tests.rs` (`wrong_uid_message_cancels_and_is_not_served`, `other_uid_is_refused_in_process`, `removal_requests_are_unknown_commands`), core `ipc` version/unknown-command tests: unchanged files, green; `git diff origin/dev...HEAD -- crates/helper/src/platform/xpc.rs crates/helper/src/server crates/agent/src/platform/xpc.rs` empty | planned |
 | §13 Refusals | same row as §8b | planned |
@@ -253,6 +303,8 @@ in the impl log if so).
 | P7 | composition order or thread changes in `run` / uninstall | `adapters()` keeps constructor order; `uninstall_adapters()` called inside the thread (KeychainStore on that thread, main-thread debug check in `lazy_store` / `off_main_thread` test unchanged) | read in review + `tests/off_main_thread.rs`, `tray_quit.rs` |
 | P8 | dependency move changes the macOS graph | T15 identical trees, lock unchanged | T15 |
 | P9 | OS selection added outside `platform/` later | G1 | G1, T2 |
+| P11 | a Helper or Agent mode on Linux reaches root-file, pfctl or Keychain code before the gate / event loop (F3) | every clap mode is a row of the entry-point table with its outcome; the five macOS-only Helper modules are Linux stubs that run nothing even if reached | T14 smoke rows, G4 helper rows |
+| P12 | `make linux-check` runs on OrbStack or a `DOCKER_HOST` daemon (F5) | default context `kiri`, `DOCKER_HOST` unset for the script's calls, an `orbstack*` context refused with exit 2 before any `docker` call | T16 |
 | P10 | `accesskit_winit` without its unix adapter fails on Linux | T14 step 1 (if it fails: keep it macOS-only and give the Linux module a stub `UserEvent` path — escalate before doing so, it would touch `ui/tray.rs` beyond wiring) | T14 |
 
 ## Siblings
@@ -272,6 +324,11 @@ in the impl log if so).
 | `crates/cli` (`HelperEndpoint::production`) | HelperLink | yes (through agent) | T14 step 1 |
 | `crates/it` (excluded workspace) | HelperLink | not built by `--workspace` | Known limit 4 |
 | `crates/helper/src/{lib.rs,server/}` | platform::xpc, console_uid, euid, is_root | yes | G2, G4 |
+| `crates/helper/src/killswitch.rs` | `platform::pf::PlatformOps`, `state_file::StateDir` | yes (Linux stubs, file unchanged) | G4 helper, T14 |
+| `crates/helper/src/self_check.rs` | `installed_by`, `removal`, `copy_check::has_acl` | yes (stubs for the first two; `copy_check` POSIX) | G4 helper, T14 |
+| `crates/helper/src/lib.rs` `install_openconnect` | `copy_install::install_copy` | yes (gate + stub) | G2, G4, T14 |
+| `crates/helper/src/tunnel/` | `openconnect::verify`, `process` (POSIX, ungated) | unreachable on Linux (gate) | Known limit 11 |
+| every binary / clap mode | entry points | yes (entry-point table in Design) | T14 smoke |
 | `crates/test-support/src/bin/xpc-probe.rs` | libxpc FFI outside `platform/` | yes (moved) | T14, helper xpc tests (binary name unchanged) |
 | `crates/test-support/src/launchd.rs`, `fake_pf.rs`, `helper_imports.rs` | run `launchctl`, `mkfifo`, `otool`-class tools for tests | no (subprocess paths, not OS API bindings; dev-only) | Known limit 12 |
 | core constants `PFCTL`, `SYSCTL`, `OSASCRIPT`, `openconnect::paths`, `logging::spec` | macOS paths as data | no (data, not calls) | Known limit 10 |
@@ -296,7 +353,8 @@ N/A — no outbound calls or jobs change.
 5. G1 does not read `macro_rules!` bodies or proc-macro output, `build.rs`, or runtime OS detection
    other than `std::env::consts::{OS, FAMILY}`.
 6. On Linux, `crate::platform::xpc` and `XpcConnector` name the stub (the names G7's pinned
-   `use xpc::XpcConnector` requires); G7's guarantee is stated for macOS builds.
+   `use xpc::XpcConnector` requires); G7's guarantee is stated for macOS builds. Linux ships nothing
+   in 051; task 053 (the Linux socket transport) restates G7 for Linux.
 7. `NotRespondingAlert` is declared twice, once per OS (`platform/instance.rs`, not edited per §9b,
    and `platform/linux.rs`); a later task may lift it into shared code.
 8. "Returns `Unsupported`" inside port traits is the port's existing error value (stub table), not a
@@ -305,25 +363,34 @@ N/A — no outbound calls or jobs change.
    menu" choice is 054's.
 10. macOS path and program constants in `core` (`PFCTL`, `SYSCTL`, `OSASCRIPT`, `openconnect::paths`,
     `logging::spec`) stay as data; Linux equivalents come with 052–055.
-11. The Helper's POSIX platform modules compile on Linux un-gated and are unreachable there behind the
-    start gate.
+11. Four Helper platform modules stay ungated POSIX code on Linux (`ifaces`, `process`, `copy_check`,
+    `openconnect`): they bind no macOS API and run no macOS tool themselves, and are unreachable on
+    Linux behind the start gate; task 053 replaces the pin check and spawn for Linux (ADR 0020). The
+    five that run a macOS tool or write a macOS-only location are macOS-gated (F2).
 12. test-support's `launchd.rs`, `fake_pf.rs` and `helper_imports.rs` run macOS developer programs as
     subprocesses (dev-only); not moved.
 13. `EguiWindow`, `ReopenGuard`, `DockGuard` and `InstanceLock` are uninhabited on Linux: their methods
     can't be called, so G4 covers their constructors (`open`, `acquire`, `install_app_handlers`) only.
 14. The manual macOS smoke test is a human step.
+15. `deny.toml` `[graph] targets` lists the Apple targets only, so crates that only the Linux build
+    pulls in (for example `accesskit_winit`'s or gtk's Linux-only dependencies) get no licence or
+    advisory check in 051; task 054 adds the Linux target there.
+16. `make linux-check` needs the Kiri Docker context (or another non-OrbStack context named in
+    `DOCKER_CONTEXT`); it refuses an OrbStack context.
+17. `ocui list` / `connect` on Linux look for the Agent socket at the macOS data path built from
+    `HOME`; with no Agent they end in ocui's existing "not running" error (connect only).
 
 ## Doc fixes
 
 | file:line | old | new |
 | --- | --- | --- |
-| D1 task doc §8 (orchestrator) | `A port method on the Linux stub is called: returns \`Unsupported\`, never panics.` | `… returns \`Unsupported\` (an entry point of ours) or, inside a port trait with a fixed error enum, the stub table's value in 051-log-plan.md; never panics.` |
-| D2 task doc §6 AC3 (orchestrator) | `Keychain round trip with a test service name` | `Keychain round trip on a throwaway keychain file (service stays the bundle id, §4c)` |
-| D3 `docs/01-technical-specs/07-coding-standards/app.md:75-76` | `gated with \`#[cfg(target_os = "macos")]\` in \`platform/\` only, with a compile-time stub or error for other targets, so \`cargo check\` on another OS still explains what is missing.` | `gated with \`#[cfg(target_os = "macos")]\` in \`platform/\` only; Linux gets \`platform/linux.rs\` stubs under \`#[cfg(target_os = "linux")]\` that return \`ocui_core::Unsupported\` or the port's refusing value (task 051), every other OS a \`compile_error!\`. Outside platform files a \`cfg\` names only \`test\`, \`debug_assertions\`, \`doc\`, \`unix\` or \`feature\` (\`crates/core/tests/platform_gating.rs\`, G1).` |
-| D4 `app.md:7-21` Stack | (no ports sentence) | add: `The platform ports (task 051): CredentialStore, HelperLink (\`runtime::link::Connector\`), HelperInstall (\`helper_setup::HelperInstaller\`), PowerEvents (\`runtime::system::SystemMonitor\`), TrayUi (\`ui::controller::Desktop\`, \`dock::DockPresence\` and the platform module's main-thread items) and \`ocui_core::PlatformCapabilities\`. \`make linux-check\` (not in \`check\`) checks the Linux stubs in Docker; host libs \`pkg-config\` and \`libgtk-3-dev\`.` |
+| D2 task doc §6 AC3 (orchestrator; apply only once the reviewer accepts F4's fix, the C1 scoping rows) | `Keychain round trip with a test service name` | `Keychain round trip on a throwaway keychain file, scoped to that file (service stays the bundle id, §4c)` |
+| D1 | dropped: applied by the orchestrator in ec4a41ef (§1, §2, §8, §13) | — |
+| D3 `docs/01-technical-specs/07-coding-standards/app.md:75-76` | `gated with \`#[cfg(target_os = "macos")]\` in \`platform/\` only, with a compile-time stub or error for other targets, so \`cargo check\` on another OS still explains what is missing.` | `gated with \`#[cfg(target_os = "macos")]\` in \`platform/\` only; Linux gets \`platform/linux.rs\` stubs under \`#[cfg(target_os = "linux")]\` that return \`ocui_core::Unsupported\` or the port's refusing value (task 051), every other OS a \`compile_error!\`. Outside platform files a \`cfg\` names only \`test\`, \`debug_assertions\`, \`doc\`, \`unix\` or \`feature\`, no path starts with a crate of the crate's macOS dependency table, and there is no \`extern\` block or \`link\` attribute (\`crates/core/tests/platform_gating.rs\`, G1).` |
+| D4 `app.md:7-21` Stack | (no ports sentence) | add: `The platform ports (task 051): CredentialStore, HelperLink (\`runtime::link::Connector\`), HelperInstall (\`helper_setup::HelperInstaller\`), PowerEvents (\`runtime::system::SystemMonitor\`), TrayUi (\`ui::controller::Desktop\`, \`dock::DockPresence\` and the platform module's main-thread items) and \`ocui_core::PlatformCapabilities\`. \`make linux-check\` (not in \`check\`) checks the Linux stubs in Docker on the Kiri context (\`DOCKER_CONTEXT\` defaults to \`kiri\`; an OrbStack context is refused with exit 2); host libs \`pkg-config\` and \`libgtk-3-dev\`.` |
 | D5 `app.md:31` core layout | `… and the Dock presence rule (dock, task 046)` | `… the Dock presence rule (dock, task 046) and \`platform\` (\`PlatformCapabilities\`, \`Unsupported\`; its \`current()\` is core's only \`cfg(target_os)\`, task 051)` |
 | D6 `app.md:34` agent platform | `platform/ (the only place with OS-specific code; …` | `platform/ (the only place with OS-specific code; adapters.rs: the composition of the macOS adapters, task 051; linux.rs: the Linux stubs, task 051; …` |
-| D7 `app.md:36` helper platform | `platform/ (incl. xpc.rs: …` | `platform/ (incl. linux.rs: the Linux stubs and the start gate, task 051; xpc.rs: …` |
+| D7 `app.md:36` helper platform | `platform/ (incl. xpc.rs: …` | `platform/ (pf, state_file, installed_by, removal, copy_install and xpc macOS-only; linux.rs: their Linux stubs and the start gate, task 051; incl. xpc.rs: …` |
 | D8 `app.md:38` test-support | `the fake-openconnect binary and its FakeDir fixture` | `the fake-openconnect binary and its FakeDir fixture, platform/xpc_probe/ (the macOS-only xpc-probe binary, task 051)` |
 | D9 `app.md:42` scripts | `check-x86.sh,` | `check-x86.sh, linux-check.sh (make linux-check, task 051),` |
 | D10 `app.md:247` unsafe | ``ocui-test-support` only in `src/bin/xpc-probe.rs` (dev-only)`` | ``ocui-test-support` only in `src/platform/xpc_probe/macos.rs` (dev-only)`` |
@@ -331,7 +398,7 @@ N/A — no outbound calls or jobs change.
 | D12 `crates/agent/src/platform/mod.rs:1-3` doc, `:92-95` | `The Agent's OS calls. … compile_error!(… only a macOS adapter …)` | doc names the per-OS selection and the Linux stub; `compile_error!` for OSes other than macOS and Linux |
 | D13 `crates/helper/src/platform/mod.rs:1-2`, `:30-33` | same shape | same |
 | D14 `docs/01-technical-specs/01-architecture/architecture.md:34` | `platform/     macOS adapters for the ports (security-framework, objc2 incl. ServiceManagement, SystemConfiguration)` | `platform/     macOS adapters for the ports (security-framework, objc2 incl. ServiceManagement, SystemConfiguration); Linux stubs (task 051)` |
-| D15 `architecture.md:37` | `platform/     TunnelRunner adapter: spawns pinned openconnect, writes secrets to stdin, signals` | `… signals; Linux stubs and the start gate (task 051)` |
+| D15 `architecture.md:37` | `platform/     TunnelRunner adapter: spawns pinned openconnect, writes secrets to stdin, signals` | `… signals; macOS-only modules (pf, state file, installed-by record, removal, copy install) with Linux stubs and the start gate (task 051)` |
 | D16 `architecture.md` core listing | (no platform row) | `platform      PlatformCapabilities, Unsupported (task 051)` |
 | D17 `crates/agent/src/lib.rs:1-25` module doc | lists macOS adapters only | adds: `On Linux the same names come from platform::linux's stubs (task 051).` |
 | D18 requirements register NFR-PLAT-004 (orchestrator) | status `Planned` | per orchestrator |
@@ -344,11 +411,13 @@ N/A — no outbound calls or jobs change.
    `UNIMPLEMENTED: i32 = -4` (`errSecUnimplemented`; `map_status` maps it to `Other(-4)` by its
    existing default arm).
 2. **G1/G3** — `crates/core/tests/platform_gating.rs` (new): T2, T3 first (red: the checker doesn't
-   exist), then the real-tree test (red until steps 6–7 move xpc-probe; the real tree has no
-   cfg-outside-platform today, so red comes from T2/T3 and from G3's Helper `block2` row).
-3. **Helper** — `Cargo.toml` (`block2` → macOS table); `platform/linux.rs` + `platform/linux_tests.rs`
-   (G4 helper, red first); `platform/macos.rs` `serve_supported`; `platform/mod.rs` selection; `lib.rs`
-   gate in `start` and `install_openconnect`.
+   exist), then the real-tree test (red until steps 6–7: `ui/tray.rs` `objc2`, xpc-probe's `block2` and
+   `extern` block), and G3 (red: the Helper's untargeted `block2`).
+3. **Helper** — `Cargo.toml` (`block2` → macOS table); `platform/linux.rs` (incl. the `pf`,
+   `state_file`, `installed_by`, `removal`, `copy_install` and `xpc` stub modules) +
+   `platform/linux_tests.rs` (G4 helper, red first); `platform/macos.rs` `serve_supported`;
+   `platform/mod.rs`: `#[cfg(target_os = "macos")]` on the five `mod` lines, selection; `lib.rs` gate in
+   `start` and `install_openconnect`.
 4. **Agent deps** — `Cargo.toml`: `nix` (features `socket`), `libc`, `accesskit_winit` →
    `[dependencies]`; keep their comments.
 5. **Agent platform** — `platform/adapters.rs` (macOS composition, `install_app_handlers`,
@@ -364,7 +433,7 @@ N/A — no outbound calls or jobs change.
    `crates/agent/src/platform/contract_tests.rs` (C3–C5).
 9. **Linux check** — `scripts/linux-check.sh` (bash, `set -euo pipefail`, `PATH` fixed, no secrets,
    image by digest, toolchain from `rust-toolchain.toml`), `Makefile` `linux-check:` target with `##`
-   help (not a prerequisite of `check`); run it with `DOCKER_CONTEXT=kiri` (T14).
+   help (not a prerequisite of `check`); context handling as Design (F5); run it (T14, T16).
 10. **Docs** — D3–D17.
 11. **Evidence** — T15 (`cargo tree` at the plan commit, from a `git archive` copy in a temp dir, vs
     HEAD; `git diff --stat` rows), AC2 diff, `node scripts/claims-scan.mjs`, `node
@@ -375,12 +444,13 @@ N/A — no outbound calls or jobs change.
 
 | item | result | evidence |
 | --- | --- | --- |
-| 1 Guards and refusals | pass | G1–G4 and G7 each have invariant, threat line, closed allow-list, default branch; §8b covered by the unchanged refusal tests named in the Test table; the new refusal (G2) exits 1 with the whole message asserted in T14 and G4 |
-| 2 Kinds | pass | cfg leaves: closed list of 5 + 3 combinators, unlisted → violation (T2 `made_up_key`); dependency targets: untargeted / macOS only, any other target string refused (G3); OS selection: macOS / Linux / other → `compile_error!`; stub table rows are a closed list per item. Searched `rg -o 'cfg\(([a-z_]+)' -r '$1' crates/*/src -g '!**/platform/**'`: `any, config, debug_assertions, doc, feature, not, test, unix`; `config` is the call `spawn(cfg(config))` in `helper/src/tunnel/killswitch_tests.rs:69` (a function named `cfg`, not an attribute or `cfg!`, so G1 doesn't read it); the rest are in the list |
+| 1 Guards and refusals | pass | G1–G4 and G7 each have invariant, threat line, closed allow-list, default branch; G1 now checks AC1's own claim (path roots of the macOS tables, `extern` blocks, `link` attributes; F1), not only cfgs; G2's reach is the closed entry-point table (F3); §8b covered by the unchanged refusal tests named in the Test table; the new refusal (G2) exits 1 with the whole message asserted in T14 and G4 |
+| 2 Kinds | pass | cfg leaves: closed list of 5 + 3 combinators, unlisted → violation (T2 `made_up_key`); dependency targets: untargeted / macOS only, any other target string refused (G3); OS selection: macOS / Linux / other → `compile_error!`; stub table rows are a closed list per item; path roots: the macOS set from metadata, everything else passes (T2 rows with `test_os_crate`); Helper modules: macOS-gated five vs POSIX four, each named (F2). Searched `rg -o 'cfg\(([a-z_]+)' -r '$1' crates/*/src -g '!**/platform/**'`: `any, config, debug_assertions, doc, feature, not, test, unix`; `config` is the call `spawn(cfg(config))` in `helper/src/tunnel/killswitch_tests.rs:69` (a function named `cfg`, not an attribute or `cfg!`, so G1 doesn't read it); the rest are in the list |
 | 3 Locks | N/A — no locks added or changed |
 | 4 Tests | pass | every AC, §8, §8b, §9b and §13 line has a row; human-run AC7 marked N/A with reason |
-| 5 Known limits | pass | 14 limits, each uncovered sibling (it crate, test-support subprocesses, core constants) and unverified item (cross-arch link, accesskit_winit on Linux → P10) listed; §8 additions go to the orchestrator via D1 |
-| 6 Siblings | pass | `rg -n 'platform::' crates/agent/src crates/cli/src -g '!**/platform/**'` → 39 non-comment lines in 15 files (`app_settings, instance, lib, profiles, uninstall, ui/{controller,tray}, runtime/{control,helper_client,history_file,lazy_store,link,marker_file,settings_worker,system}`; `runtime/system.rs` only in doc comments, `lib.rs` = the `reexports` change in Design); every other file is a Siblings row; `crates/cli/src` has none (it reaches the platform only through `HelperEndpoint`); `rg -n 'platform::' crates/helper/src -g '!**/platform/**'` → lib.rs, server/, killswitch.rs, self_check.rs, tunnel/ (POSIX modules, Known limit 11); `rg -ln 'objc2\|block2\|extern "C"' crates/*/src -g '!**/platform/**'` → `ui/tray.rs`, `test-support/src/bin/xpc-probe.rs` (both moved) |
+| 5 Known limits | pass | 17 limits, each uncovered sibling (it crate, test-support subprocesses, core constants, ocui's socket path) and unverified item (cross-arch link, accesskit_winit on Linux → P10, Linux deny coverage → 054) listed |
+| 6 Siblings | pass | `rg -n 'platform::' crates/agent/src crates/cli/src -g '!**/platform/**'` → 39 non-comment lines in 15 files (`app_settings, instance, lib, profiles, uninstall, ui/{controller,tray}, runtime/{control,helper_client,history_file,lazy_store,link,marker_file,settings_worker,system}`; `runtime/system.rs` only in doc comments, `lib.rs` = the `reexports` change in Design); every other file is a Siblings row; `crates/cli/src` has none (it reaches the platform only through `HelperEndpoint`); `rg -n 'platform::' crates/helper/src -g '!**/platform/**'` → lib.rs, server/, killswitch.rs, self_check.rs, tunnel/; each a Siblings row (killswitch.rs, self_check.rs added in round 1; tunnel/ → Known limit 11); clap definitions read for the entry-point table (`crates/helper/src/cli.rs:45-116`, `crates/agent/src/cli.rs:27-78`, `crates/cli/src/args.rs:53-68`); `rg -ln 'objc2\|block2\|extern "C"' crates/*/src -g '!**/platform/**'` → `ui/tray.rs`, `test-support/src/bin/xpc-probe.rs` (both moved) |
 | 7 Doc fixes | pass | searched `rg -n 'compile_error\|compile-time stub\|only a macOS adapter\|xpc-probe.rs\|macOS adapters for the ports\|TunnelRunner adapter' docs/01-technical-specs README.md crates/*/Cargo.toml crates/*/src/{lib.rs,platform/mod.rs}` → D3, D10–D15; layout lines D5–D9; ADR 0012's xpc-probe path is a dated record (not edited) |
 | 8 Outbound order | N/A — no outbound calls or jobs |
-| 9 Stale text | pass | no open decision; round 1; P10 states the one escalation trigger instead of a guess |
+| 4b Destructive steps | pass | C1's `delete_all_*` on the production service: scoping by construction (one keychain per call) plus a second-file survival test (F4) |
+| 9 Stale text | pass | no open decision; D1 dropped (applied in ec4a41ef); P10 states the one escalation trigger instead of a guess |
