@@ -8,7 +8,7 @@ What each epic must deliver is listed row by row in the requirements register
 (`docs/00-requirements/03-requirements/requirements.md`, _Epic_ column), which also tracks status.
 
 ```text
-P0 → P1 → P2 → P3 → P4
+P0 → P1 → P2 → P3 → P4 → P5
 ```
 
 | Epic | Phase id | Scope | Spec sections | Depends on | Tasks |
@@ -18,6 +18,7 @@ P0 → P1 → P2 → P3 → P4
 | **MFA, SSO, launch at login, Trusted networks, split tunnel** | `p02-auth-automation` | OTP/TOTP, SSO via external browser, launch at login and connect on launch, Trusted networks, vpnc-script/routes/DNS per Profile, statistics, global hotkey. | §F9–F15 | P1 | 018, 019, 020, 021, 021.01, 022, 023, 023.01, 024, 025, 026, 027 |
 | **Kill switch, import, signed and notarized releases** | `p03-hardening-release` | pf kill switch, Profile import, Developer ID signing + notarization, auto-update, CLI companion. | §F16–F19, §Non-functional (packaging) | P2 | 028, 029, 029.01, 030, 030.01, 030.02, 030.02.01, 030.02.02, 031, 031.01, 031.02, 032, 033, 034, 034.01, 034.02, 034.03, 034.04, 034.05, 035, 036, 036.01, 036.02, 037, 037.01 |
 | **UI refresh** | `p04-ui-refresh` | Modern macOS look: Settings with a sidebar, grouped rows and a live light/dark theme; a menu-bar popover with a status card in place of the native menu. | spec A3, §F1 | P3 | 042, 043, 043.01, 043.02, 043.02.01, 043.02.02, 043.03, 045, 045.01, 045.02, 046 |
+| **Linux support** | `p05-linux` | Ubuntu 24.04 x86_64 build with the core feature set (A8): OS code behind platform ports, Secret Service credentials, a systemd Helper, a native tray menu, an Ubuntu CI gate, a `.deb` on the GitHub release, then a signed apt repo. The macOS build must not regress. | spec A8, §Non-functional | P4 | 050, 051, 052, 053, 054, 055, 056 |
 
 Work that belongs to no epic (tooling, process, a cross-cutting defect) sits outside the epic
 table; list those task ids here.
