@@ -3,12 +3,12 @@ task: 050
 title: "[Spike] Linux Helper transport and install design"
 type: Spike
 priority: P2
-status: In Progress
+status: In Review
 epic: Linux support
 parent:
 depends_on: []
 spec_refs: [A8, A1, §Architecture (helper), §Non-functional (Security, Packaging), tech §Helper]
-adr_refs: [0001, 0012, 0014-ship-lgpl-openconnect-dynamically-linked]
+adr_refs: [0001, 0008, 0012, 0014-ship-lgpl-openconnect-dynamically-linked, 0020]
 fr_refs: [NFR-PLAT-003, NFR-SEC-005, NFR-PLAT-004]
 security_sensitive: true # designs a privileged Helper and its IPC
 data_loss: false
