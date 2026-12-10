@@ -3,7 +3,7 @@ task: 051
 title: "[Desktop] Move OS code behind platform ports with cfg gating"
 type: Task
 priority: P2
-status: Changes Requested
+status: In Progress
 epic: Linux support
 parent:
 depends_on: [050]
